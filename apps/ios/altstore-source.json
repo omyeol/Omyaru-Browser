@@ -17,12 +17,12 @@
       "category": "utilities",
       "versions": [
         {
-          "version": "1.0.7",
-          "buildVersion": "116",
-          "date": "2026-11-28",
-          "localizedDescription": "v1.0.7 (build 116): 새 창(팝업/target=_blank) 탭에서 뒤로가기 버튼·스와이프 시 원래 부모 탭으로 자동 복귀 및 탭 목록에서 닫기 시 맨 아래 탭 대신 원래 탭 선택(iOS·Android), 책장 사진 정렬을 가장 오래된 사진(위)→가장 최근 사진(아래) 시간 오름차순으로 통일하고 Google Drive 동기화 시 순서 섞임 수정.",
-          "downloadURL": "https://github.com/omyeol/Omyaru-Browser/releases/download/v1.0.7/Omyaru-v1.0.7-ios.ipa",
-          "size": 6773108,
+          "version": "1.0.9",
+          "buildVersion": "117",
+          "date": "2026-11-30",
+          "localizedDescription": "v1.0.9 (build 117): 책장 폴더별 독립 정렬 기능 추가(최상위 및 각 폴더별 사용자 정렬·이름순 오름차순/내림차순 자연 숫자 정렬, 사진 시간순 유지), 새 창(팝업/target=_blank) 탭 뒤로가기 시 부모 탭 자동 복귀 및 책장 사진 시간 오름차순 동기화.",
+          "downloadURL": "https://github.com/omyeol/Omyaru-Browser/releases/download/v1.0.9/Omyaru-v1.0.9-ios.ipa",
+          "size": 6798951,
           "minOSVersion": "16.0"
         }
       ],
