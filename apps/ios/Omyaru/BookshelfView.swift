@@ -8,6 +8,35 @@ import CryptoKit
 // MARK: - Bookshelf Path Helper (Parity with Android/Windows BookshelfPath)
 
 enum BookshelfPath {
+    static let sortCustom = "custom"
+    static let sortNameAsc = "name_asc"
+    static let sortNameDesc = "name_desc"
+
+    static func normalizeSortMode(_ raw: String?) -> String {
+        switch raw?.lowercased() {
+        case sortNameAsc: return sortNameAsc
+        case sortNameDesc: return sortNameDesc
+        default: return sortCustom
+        }
+    }
+
+    static func compareNames(_ a: String, _ b: String) -> ComparisonResult {
+        let standard = a.localizedStandardCompare(b)
+        if standard != .orderedSame { return standard }
+        return a.localizedCaseInsensitiveCompare(b)
+    }
+
+    static func sortSiblings(_ siblings: [String], sortMode: String?) -> [String] {
+        switch normalizeSortMode(sortMode) {
+        case sortNameAsc:
+            return siblings.sorted { compareNames(leaf($0), leaf($1)) == .orderedAscending }
+        case sortNameDesc:
+            return siblings.sorted { compareNames(leaf($1), leaf($0)) == .orderedAscending }
+        default:
+            return siblings
+        }
+    }
+
     static func normalize(_ raw: String) -> String? {
         let replaced = raw.replacingOccurrences(of: "\\", with: "/")
         let segments = replaced
@@ -38,7 +67,7 @@ enum BookshelfPath {
         return c.lowercased().hasPrefix(r.lowercased() + "/")
     }
 
-    static func allDisplayFolders(_ folders: [String]) -> [String] {
+    static func allDisplayFolders(_ folders: [String], sortModeForParent: ((String) -> String?)? = nil) -> [String] {
         var seen = Set<String>()
         var roots: [String] = []
         var childrenByParent: [String: [String]] = [:]
@@ -69,15 +98,54 @@ enum BookshelfPath {
             guard visited.insert(key).inserted else { return }
             result.append(path)
             if let children = childrenByParent[key] {
-                for child in children {
+                let orderedChildren = sortModeForParent.map { sortSiblings(children, sortMode: $0(path)) } ?? children
+                for child in orderedChildren {
                     visit(child)
                 }
             }
         }
-        for root in roots {
+        let orderedRoots = sortModeForParent.map { sortSiblings(roots, sortMode: $0("")) } ?? roots
+        for root in orderedRoots {
             visit(root)
         }
         return result
+    }
+
+    static func materializeParentOrder(_ folders: [String], parent parentPath: String, sortMode: String?) -> [String] {
+        let normalizedMode = normalizeSortMode(sortMode)
+        if normalizedMode == sortCustom { return folders }
+        let all = allDisplayFolders(folders)
+        let siblings = all.filter { parent($0).caseInsensitiveCompare(parentPath) == .orderedSame }
+        if siblings.count <= 1 { return folders }
+        let sortedSiblings = sortSiblings(siblings, sortMode: normalizedMode)
+
+        var siblingBlocks: [String: [String]] = [:]
+        for sib in siblings {
+            siblingBlocks[sib.lowercased()] = folders.filter { contains(sib, $0) }
+        }
+        var result: [String] = []
+        var emittedSorted = false
+        var consumed = Set<String>()
+        for f in folders {
+            let key = f.lowercased()
+            if consumed.contains(key) { continue }
+            if siblings.contains(where: { contains($0, f) }) {
+                if !emittedSorted {
+                    for sib in sortedSiblings {
+                        for item in siblingBlocks[sib.lowercased()] ?? [] {
+                            if consumed.insert(item.lowercased()).inserted {
+                                result.append(item)
+                            }
+                        }
+                    }
+                    emittedSorted = true
+                }
+            } else {
+                consumed.insert(key)
+                result.append(f)
+            }
+        }
+        return result.count == folders.count ? result : folders
     }
 
     static func relocation(_ folders: [String], from source: String, to destination: String) -> [String: String]? {
@@ -167,7 +235,44 @@ struct BookshelfCatalogData: Codable {
     var folderIds: [String: String] = [:]
     var folderNotes: [String: String] = [:]
     var folderColumnCounts: [String: Int] = [:]
+    var folderSortModes: [String: String] = [:]
     var items: [BookshelfItem] = []
+
+    enum CodingKeys: String, CodingKey {
+        case activeFolder, columnCount, folders, folderIds, folderNotes, folderColumnCounts, folderSortModes, items
+    }
+
+    init(
+        activeFolder: String = "기본 책장",
+        columnCount: Int = 2,
+        folders: [String] = ["기본 책장"],
+        folderIds: [String: String] = [:],
+        folderNotes: [String: String] = [:],
+        folderColumnCounts: [String: Int] = [:],
+        folderSortModes: [String: String] = [:],
+        items: [BookshelfItem] = []
+    ) {
+        self.activeFolder = activeFolder
+        self.columnCount = columnCount
+        self.folders = folders
+        self.folderIds = folderIds
+        self.folderNotes = folderNotes
+        self.folderColumnCounts = folderColumnCounts
+        self.folderSortModes = folderSortModes
+        self.items = items
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        activeFolder = try container.decodeIfPresent(String.self, forKey: .activeFolder) ?? "기본 책장"
+        columnCount = try container.decodeIfPresent(Int.self, forKey: .columnCount) ?? 2
+        folders = try container.decodeIfPresent([String].self, forKey: .folders) ?? ["기본 책장"]
+        folderIds = try container.decodeIfPresent([String: String].self, forKey: .folderIds) ?? [:]
+        folderNotes = try container.decodeIfPresent([String: String].self, forKey: .folderNotes) ?? [:]
+        folderColumnCounts = try container.decodeIfPresent([String: Int].self, forKey: .folderColumnCounts) ?? [:]
+        folderSortModes = try container.decodeIfPresent([String: String].self, forKey: .folderSortModes) ?? [:]
+        items = try container.decodeIfPresent([BookshelfItem].self, forKey: .items) ?? []
+    }
 }
 
 // MARK: - Bookshelf Store (Singleton & ObservableObject)
@@ -275,14 +380,55 @@ final class ShelfModel: ObservableObject {
         }
         c.columnCount = min(6, max(1, c.folderColumnCounts[c.activeFolder] ?? c.columnCount))
         c.folderColumnCounts[c.activeFolder] = c.columnCount
+        var normalizedSortModes: [String: String] = [:]
+        for (rawKey, rawMode) in c.folderSortModes {
+            let mode = BookshelfPath.normalizeSortMode(rawMode)
+            if mode == BookshelfPath.sortCustom { continue }
+            let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                normalizedSortModes[""] = mode
+            } else if let validKey = BookshelfPath.normalize(trimmed) {
+                normalizedSortModes[validKey] = mode
+            }
+        }
+        c.folderSortModes = normalizedSortModes
         c.items = sortItemsChronologically(c.items)
         return c
+    }
+
+    private static func normalizeSortParentKey(_ parent: String) -> String {
+        let trimmed = parent.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "" }
+        return BookshelfPath.normalize(trimmed) ?? trimmed
+    }
+
+    func folderSortMode(for parent: String) -> String {
+        let key = Self.normalizeSortParentKey(parent)
+        if let match = catalog.folderSortModes.first(where: { $0.key.caseInsensitiveCompare(key) == .orderedSame })?.value {
+            return BookshelfPath.normalizeSortMode(match)
+        }
+        return BookshelfPath.sortCustom
+    }
+
+    func setFolderSortMode(_ mode: String, for parent: String) {
+        let key = Self.normalizeSortParentKey(parent)
+        let normalized = BookshelfPath.normalizeSortMode(mode)
+        if folderSortMode(for: key) == normalized { return }
+        for existingKey in Array(catalog.folderSortModes.keys) where existingKey.caseInsensitiveCompare(key) == .orderedSame {
+            catalog.folderSortModes.removeValue(forKey: existingKey)
+        }
+        if normalized != BookshelfPath.sortCustom {
+            catalog.folderSortModes[key] = normalized
+        }
+        save()
     }
 
     var activeFolder: String { catalog.activeFolder }
     var activeNote: String { catalog.folderNotes[catalog.activeFolder] ?? "" }
     var activeColumns: Int { min(6, max(1, catalog.folderColumnCounts[catalog.activeFolder] ?? 2)) }
-    var allDisplayFolders: [String] { BookshelfPath.allDisplayFolders(catalog.folders) }
+    var allDisplayFolders: [String] {
+        BookshelfPath.allDisplayFolders(catalog.folders) { self.folderSortMode(for: $0) }
+    }
 
     func visibleItems(in folder: String? = nil) -> [BookshelfItem] {
         let target = folder ?? catalog.activeFolder
@@ -352,6 +498,9 @@ final class ShelfModel: ObservableObject {
         }
         for (k, v) in local.folderColumnCounts where result.folderColumnCounts[k] == nil {
             result.folderColumnCounts[k] = v
+        }
+        for (k, v) in local.folderSortModes where result.folderSortModes[k] == nil {
+            result.folderSortModes[k] = v
         }
         var existingItemIDs = Set(result.items.map { $0.id.lowercased() })
         for item in local.items {
@@ -472,6 +621,15 @@ final class ShelfModel: ObservableObject {
             catalog.folderNotes[newPath] = savedNotes[oldPath]
             catalog.folderColumnCounts[newPath] = savedCols[oldPath]
         }
+        let destNorm = BookshelfPath.normalize(destination) ?? destination.trimmingCharacters(in: .whitespacesAndNewlines)
+        let relocatedSortModes = catalog.folderSortModes.filter { !$0.key.isEmpty && BookshelfPath.contains(source, $0.key) }
+        for (oldKey, _) in relocatedSortModes {
+            catalog.folderSortModes.removeValue(forKey: oldKey)
+        }
+        for (oldKey, mode) in relocatedSortModes {
+            let suffix = oldKey.count == source.count ? "" : String(oldKey.dropFirst(source.count))
+            catalog.folderSortModes[destNorm + suffix] = mode
+        }
         for i in catalog.items.indices {
             if let targetFolder = moves[catalog.items[i].folder] {
                 catalog.items[i].folder = targetFolder
@@ -488,10 +646,22 @@ final class ShelfModel: ObservableObject {
 
     @discardableResult
     func moveFolderOrder(_ folder: String, direction: Int) -> Bool {
-        guard let reordered = BookshelfPath.moveSibling(catalog.folders, folder: folder, direction: direction) else {
+        let parentPath = BookshelfPath.parent(folder)
+        let parentKey = Self.normalizeSortParentKey(parentPath)
+        let parentSortMode = folderSortMode(for: parentKey)
+        let baseFolders = parentSortMode == BookshelfPath.sortCustom
+            ? catalog.folders
+            : BookshelfPath.materializeParentOrder(catalog.folders, parent: parentKey, sortMode: parentSortMode)
+        guard let reordered = BookshelfPath.moveSibling(baseFolders, folder: folder, direction: direction) else {
             return false
         }
         catalog.folders = reordered
+        if parentSortMode != BookshelfPath.sortCustom {
+            for existingKey in Array(catalog.folderSortModes.keys) where existingKey.caseInsensitiveCompare(parentKey) == .orderedSame {
+                catalog.folderSortModes.removeValue(forKey: existingKey)
+            }
+            status = "사용자 정렬로 전환되었습니다."
+        }
         save()
         return true
     }
@@ -521,6 +691,9 @@ final class ShelfModel: ObservableObject {
             catalog.folderNotes.removeValue(forKey: key)
             catalog.folderColumnCounts.removeValue(forKey: key)
             catalog.folderIds.removeValue(forKey: key)
+        }
+        for key in Array(catalog.folderSortModes.keys) where !key.isEmpty && BookshelfPath.contains(folder, key) {
+            catalog.folderSortModes.removeValue(forKey: key)
         }
         if catalog.folders.isEmpty {
             catalog.folders = ["기본 책장"]
@@ -1520,6 +1693,46 @@ struct BookshelfFolderTreeSheet: View {
         return true
     }
 
+    private func sortModeShortLabel(_ mode: String) -> String {
+        switch BookshelfPath.normalizeSortMode(mode) {
+        case BookshelfPath.sortNameAsc: return "이름↑"
+        case BookshelfPath.sortNameDesc: return "이름↓"
+        default: return "사용자"
+        }
+    }
+
+    @ViewBuilder
+    private func sortMenuOptions(for parentPath: String) -> some View {
+        let current = model.folderSortMode(for: parentPath)
+        Button {
+            model.setFolderSortMode(BookshelfPath.sortCustom, for: parentPath)
+        } label: {
+            if current == BookshelfPath.sortCustom {
+                Label("사용자 정렬", systemImage: "checkmark")
+            } else {
+                Text("사용자 정렬")
+            }
+        }
+        Button {
+            model.setFolderSortMode(BookshelfPath.sortNameAsc, for: parentPath)
+        } label: {
+            if current == BookshelfPath.sortNameAsc {
+                Label("이름순 (오름차순)", systemImage: "checkmark")
+            } else {
+                Text("이름순 (오름차순)")
+            }
+        }
+        Button {
+            model.setFolderSortMode(BookshelfPath.sortNameDesc, for: parentPath)
+        } label: {
+            if current == BookshelfPath.sortNameDesc {
+                Label("이름순 (내림차순)", systemImage: "checkmark")
+            } else {
+                Text("이름순 (내림차순)")
+            }
+        }
+    }
+
     private func confirmMove(toParent parentPath: String) {
         guard let moving = movingFolder, !moving.isEmpty else { return }
         let leaf = BookshelfPath.leaf(moving)
@@ -1626,6 +1839,20 @@ struct BookshelfFolderTreeSheet: View {
                         }
                         .font(.body.weight(.semibold))
                     }
+                } else {
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu {
+                            Section("최상위 폴더 정렬") {
+                                sortMenuOptions(for: "")
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.up.arrow.down")
+                                Text(sortModeShortLabel(model.folderSortMode(for: "")))
+                            }
+                            .font(.subheadline.weight(.semibold))
+                        }
+                    }
                 }
             }
         }
@@ -1643,6 +1870,7 @@ struct BookshelfFolderTreeSheet: View {
             ? (selectedTargetParent.caseInsensitiveCompare(path) == .orderedSame)
             : (model.activeFolder.caseInsensitiveCompare(path) == .orderedSame)
         let count = model.visibleItems(in: path).count
+        let childSortMode = model.folderSortMode(for: path)
 
         HStack(spacing: 8) {
             if level > 0 {
@@ -1676,6 +1904,14 @@ struct BookshelfFolderTreeSheet: View {
                     Text(leaf)
                         .font(.body.weight(isSelected ? .semibold : .regular))
                         .lineLimit(1)
+                    if childSortMode != BookshelfPath.sortCustom {
+                        Image(systemName: childSortMode == BookshelfPath.sortNameAsc ? "arrow.up" : "arrow.down")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.blue)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Color.blue.opacity(0.18), in: Capsule())
+                    }
                     Text("(\(count))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -1697,6 +1933,11 @@ struct BookshelfFolderTreeSheet: View {
                         onRequestCreateChild(path)
                     } label: {
                         Label("하위 폴더 만들기", systemImage: "folder.badge.plus")
+                    }
+                    Menu {
+                        sortMenuOptions(for: path)
+                    } label: {
+                        Label("하위 폴더 정렬 (\(sortModeShortLabel(childSortMode)))", systemImage: "arrow.up.arrow.down")
                     }
                     Button {
                         onRequestRename(path)

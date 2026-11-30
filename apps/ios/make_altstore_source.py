@@ -9,8 +9,8 @@ from datetime import date
 def read_bundle_version(plist_path: pathlib.Path) -> tuple[str, str]:
     with plist_path.open("rb") as fp:
         info = plistlib.load(fp)
-    version = str(info.get("CFBundleShortVersionString") or "1.0.7")
-    build = str(info.get("CFBundleVersion") or "116")
+    version = str(info.get("CFBundleShortVersionString") or "1.0.9")
+    build = str(info.get("CFBundleVersion") or "117")
     return version, build
 
 
@@ -58,8 +58,8 @@ def main() -> None:
                 "date": date.today().isoformat(),
                 "localizedDescription": (
                     f"v{version} (build {build_version}): "
-                    "새 창(팝업/target=_blank) 탭에서 뒤로가기 버튼·스와이프 시 원래 부모 탭으로 자동 복귀 및 탭 목록에서 닫기 시 맨 아래 탭 대신 원래 탭 선택(iOS·Android), "
-                    "책장 사진 정렬을 가장 오래된 사진(위)→가장 최근 사진(아래) 시간 오름차순으로 통일하고 Google Drive 동기화 시 순서 섞임 수정."
+                    "책장 폴더별 독립 정렬 기능 추가(최상위 및 각 폴더별 사용자 정렬·이름순 오름차순/내림차순 자연 숫자 정렬, 사진 시간순 유지), "
+                    "새 창(팝업/target=_blank) 탭 뒤로가기 시 부모 탭 자동 복귀 및 책장 사진 시간 오름차순 동기화."
                 ),
                 "downloadURL": download_url,
                 "size": ipa.stat().st_size,
