@@ -9,8 +9,8 @@ from datetime import date
 def read_bundle_version(plist_path: pathlib.Path) -> tuple[str, str]:
     with plist_path.open("rb") as fp:
         info = plistlib.load(fp)
-    version = str(info.get("CFBundleShortVersionString") or "1.0.9")
-    build = str(info.get("CFBundleVersion") or "117")
+    version = str(info.get("CFBundleShortVersionString") or "1.0.10")
+    build = str(info.get("CFBundleVersion") or "118")
     return version, build
 
 
@@ -58,8 +58,8 @@ def main() -> None:
                 "date": date.today().isoformat(),
                 "localizedDescription": (
                     f"v{version} (build {build_version}): "
-                    "책장 폴더별 독립 정렬 기능 추가(최상위 및 각 폴더별 사용자 정렬·이름순 오름차순/내림차순 자연 숫자 정렬, 사진 시간순 유지), "
-                    "새 창(팝업/target=_blank) 탭 뒤로가기 시 부모 탭 자동 복귀 및 책장 사진 시간 오름차순 동기화."
+                    "캡처 버튼 1탭 즉시 영역 캡처 진입, 캡처 도구 내 시크릿 워터마크 삭제 체크박스 통합, "
+                    "시크릿 웹 워터마크 삭제 자동 주입 및 결과 이미지 다운로드 시 책장 폴더 선택·저장 / 클립보드 복사 / PNG 저장 선택 바 추가."
                 ),
                 "downloadURL": download_url,
                 "size": ipa.stat().st_size,

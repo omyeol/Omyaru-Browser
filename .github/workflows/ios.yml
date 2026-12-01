@@ -72,7 +72,7 @@ jobs:
             "$RUNNER_TEMP/omyaru-package/Payload/Omyaru.app"
           cd "$RUNNER_TEMP/omyaru-package"
           zip -qry "$RUNNER_TEMP/Omyaru.ipa" Payload
-          cp "$RUNNER_TEMP/Omyaru.ipa" "$RUNNER_TEMP/Omyaru-v${{ steps.meta.outputs.version }}-ios.ipa"
+          cp "$RUNNER_TEMP/Omyaru.ipa" "$RUNNER_TEMP/Omyaru-v${{ steps.meta.outputs.version }}-b${{ steps.meta.outputs.build }}-ios.ipa"
           test -s "$RUNNER_TEMP/Omyaru.ipa"
       - name: Determine AltStore download URL
         id: download_url
@@ -80,18 +80,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION="${{ steps.meta.outputs.version }}"
+          BUILD="${{ steps.meta.outputs.build }}"
           TAG="v${VERSION}"
+          IPA_ASSET="Omyaru-v${VERSION}-b${BUILD}-ios.ipa"
           NOTES_FILE="apps/ios/release-notes-v${VERSION}.md"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "has_version_release=true" >> "$GITHUB_OUTPUT"
-            echo "url=https://github.com/omyeol/Omyaru-Browser/releases/download/${TAG}/Omyaru-v${VERSION}-ios.ipa" >> "$GITHUB_OUTPUT"
+            echo "url=https://github.com/omyeol/Omyaru-Browser/releases/download/${TAG}/${IPA_ASSET}" >> "$GITHUB_OUTPUT"
           elif [ "${{ github.ref }}" = "refs/heads/main" ] && [ -f "$NOTES_FILE" ]; then
             gh release create "$TAG" --title "Omyaru Browser ${TAG}" --notes-file "$NOTES_FILE" --target main
             echo "has_version_release=true" >> "$GITHUB_OUTPUT"
-            echo "url=https://github.com/omyeol/Omyaru-Browser/releases/download/${TAG}/Omyaru-v${VERSION}-ios.ipa" >> "$GITHUB_OUTPUT"
+            echo "url=https://github.com/omyeol/Omyaru-Browser/releases/download/${TAG}/${IPA_ASSET}" >> "$GITHUB_OUTPUT"
           else
             echo "has_version_release=false" >> "$GITHUB_OUTPUT"
-            echo "url=https://github.com/omyeol/Omyaru-Browser/releases/download/ios-latest/Omyaru.ipa" >> "$GITHUB_OUTPUT"
+            echo "url=https://github.com/omyeol/Omyaru-Browser/releases/download/ios-latest/${IPA_ASSET}" >> "$GITHUB_OUTPUT"
           fi
       - name: Generate AltStore source
         run: |
@@ -104,7 +106,7 @@ jobs:
           name: Omyaru-iOS-AltStore
           path: |
             ${{ runner.temp }}/Omyaru.ipa
-            ${{ runner.temp }}/Omyaru-v${{ steps.meta.outputs.version }}-ios.ipa
+            ${{ runner.temp }}/Omyaru-v${{ steps.meta.outputs.version }}-b${{ steps.meta.outputs.build }}-ios.ipa
             ${{ runner.temp }}/altstore-source.json
       - name: Publish IPA to unified release and ios-latest
         if: github.ref == 'refs/heads/main'
@@ -114,9 +116,10 @@ jobs:
           VERSION="${{ steps.meta.outputs.version }}"
           BUILD="${{ steps.meta.outputs.build }}"
           TAG="v${VERSION}"
+          IPA_ASSET="Omyaru-v${VERSION}-b${BUILD}-ios.ipa"
           NOTES_FILE="apps/ios/release-notes-v${VERSION}.md"
           if [ "${{ steps.download_url.outputs.has_version_release }}" = "true" ]; then
-            gh release upload "$TAG" "$RUNNER_TEMP/Omyaru-v${VERSION}-ios.ipa" --clobber
+            gh release upload "$TAG" "$RUNNER_TEMP/${IPA_ASSET}" --clobber
             if [ -f "$NOTES_FILE" ]; then
               gh release edit "$TAG" --notes-file "$NOTES_FILE"
             fi
@@ -127,7 +130,7 @@ jobs:
               --prerelease
           gh release upload ios-latest \
             "$RUNNER_TEMP/Omyaru.ipa" \
-            "$RUNNER_TEMP/Omyaru-v${VERSION}-ios.ipa" \
+            "$RUNNER_TEMP/${IPA_ASSET}" \
             "$RUNNER_TEMP/altstore-source.json" --clobber
           if [ -f "$NOTES_FILE" ]; then
             gh release edit ios-latest \

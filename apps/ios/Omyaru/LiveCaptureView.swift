@@ -163,7 +163,7 @@ struct LiveCaptureView: View {
     let webView: WKWebView?
     let sourceURL: String
     var sideMargins: Bool = true
-    var onSendToWatermark: ((UIImage) -> Void)? = nil
+    var onSendToWatermark: ((UIImage, String, WatermarkResultAction) -> Void)? = nil
     @ObservedObject var shelf: ShelfModel = .shared
 
     @State private var capturedImage: UIImage? = nil
@@ -175,6 +175,7 @@ struct LiveCaptureView: View {
     @State private var cropRight: Double = 0.96
     @State private var cropBottom: Double = 0.96
     @State private var targetFolder: String = ""
+    @State private var removeWatermarkAfterCapture: Bool = false
     @State private var showFolderPicker = false
     @State private var activeCornerPoint: CGPoint? = nil
     @State private var message: String? = nil
@@ -395,9 +396,51 @@ struct LiveCaptureView: View {
 
     private var bottomActionBar: some View {
         VStack(spacing: 8) {
+            if onSendToWatermark != nil {
+                Button {
+                    removeWatermarkAfterCapture.toggle()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: removeWatermarkAfterCapture ? "checkmark.square.fill" : "square")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(removeWatermarkAfterCapture ? Color(red: 0.65, green: 0.56, blue: 1.0) : .secondary)
+                        Text("✨ 워터마크 삭제 (시크릿 오버레이)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(removeWatermarkAfterCapture ? Color(red: 0.94, green: 0.92, blue: 1.0) : .primary)
+                        Spacer()
+                        Text(removeWatermarkAfterCapture ? "켜짐" : "꺼짐")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(removeWatermarkAfterCapture ? Color(red: 0.78, green: 0.70, blue: 1.0) : .secondary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        removeWatermarkAfterCapture
+                            ? Color(red: 0.49, green: 0.36, blue: 1.0).opacity(0.24)
+                            : Color(red: 0.16, green: 0.16, blue: 0.19),
+                        in: RoundedRectangle(cornerRadius: 10)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .strokeBorder(
+                                removeWatermarkAfterCapture ? Color(red: 0.62, green: 0.52, blue: 1.0) : Color.white.opacity(0.10),
+                                lineWidth: 1
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(capturedImage == nil || loading)
+            }
+
             HStack(spacing: 8) {
                 Button {
                     guard let cropped = croppedUIImage() else { return }
+                    let folder = targetFolder.isEmpty ? shelf.activeFolder : targetFolder
+                    if removeWatermarkAfterCapture, let onSendToWatermark {
+                        cleanupAndDismiss()
+                        onSendToWatermark(cropped, folder, .copy)
+                        return
+                    }
                     UIPasteboard.general.image = cropped
                     message = "선택 영역을 클립보드에 복사했습니다."
                 } label: {
@@ -410,7 +453,12 @@ struct LiveCaptureView: View {
 
                 Button {
                     guard let cropped = croppedUIImage(), let png = cropped.pngData() else { return }
-                    UIImageWriteToSavedPhotosAlbum(cropped, nil, nil, nil)
+                    let folder = targetFolder.isEmpty ? shelf.activeFolder : targetFolder
+                    if removeWatermarkAfterCapture, let onSendToWatermark {
+                        cleanupAndDismiss()
+                        onSendToWatermark(cropped, folder, .savePng)
+                        return
+                    }
                     exportDoc = CapturePNGDocument(data: png)
                     exportingPNG = true
                 } label: {
@@ -421,23 +469,14 @@ struct LiveCaptureView: View {
                 }
                 .buttonStyle(.bordered)
 
-                if let onSendToWatermark {
-                    Button {
-                        guard let cropped = croppedUIImage() else { return }
-                        cleanupAndDismiss()
-                        onSendToWatermark(cropped)
-                    } label: {
-                        Label("워터마크", systemImage: "wand.and.stars")
-                            .font(.caption.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                    }
-                    .buttonStyle(.bordered)
-                }
-
                 Button {
                     guard let cropped = croppedUIImage(), let png = cropped.pngData() else { return }
                     let folder = targetFolder.isEmpty ? shelf.activeFolder : targetFolder
+                    if removeWatermarkAfterCapture, let onSendToWatermark {
+                        cleanupAndDismiss()
+                        onSendToWatermark(cropped, folder, .bookshelf)
+                        return
+                    }
                     if shelf.addImageData(png, fileExtension: "png", toFolder: folder, sourceUrl: sourceURL) != nil {
                         cleanupAndDismiss()
                     }

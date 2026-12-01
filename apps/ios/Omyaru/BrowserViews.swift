@@ -833,6 +833,8 @@ struct BrowserScreen: View {
     @State private var showLiveCapture = false
     @State private var showWatermarkRemover = false
     @State private var pendingWatermarkImage: UIImage? = nil
+    @State private var pendingWatermarkFolder: String = ""
+    @State private var pendingWatermarkAction: WatermarkResultAction = .bookshelf
     @State private var showDriveSync = false
     @State private var showExtensions = false
     @State private var showNetworkPrivacy = false
@@ -1103,7 +1105,7 @@ struct BrowserScreen: View {
                         withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) { showBrowserMenu = false }
                     },
                     onAction: { action in triggerToolbarShortcut(action) },
-                    onOpenCaptureMenu: { showCaptureMenu = true },
+                    onOpenCaptureMenu: { showLiveCapture = true },
                     onOpenDownloads: { showDownloads = true },
                     onOpenDriveSync: { showDriveSync = true },
                     onCheckUpdates: { Task { await checkUpdates() } }
@@ -1154,8 +1156,10 @@ struct BrowserScreen: View {
                 webView: model.activeWebView(),
                 sourceURL: model.currentURL,
                 sideMargins: model.preferences.captureSideMargins,
-                onSendToWatermark: { cropped in
+                onSendToWatermark: { cropped, folder, preferredAction in
                     pendingWatermarkImage = cropped
+                    pendingWatermarkFolder = folder
+                    pendingWatermarkAction = preferredAction
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                         showWatermarkRemover = true
                     }
@@ -1165,11 +1169,15 @@ struct BrowserScreen: View {
         }
         .sheet(isPresented: $showWatermarkRemover, onDismiss: {
             pendingWatermarkImage = nil
+            pendingWatermarkFolder = ""
+            pendingWatermarkAction = .bookshelf
         }) {
             WatermarkRemoverView(
                 webView: model.activeWebView(),
                 sourceURL: model.currentURL,
                 initialCapturedImage: pendingWatermarkImage,
+                initialTargetFolder: pendingWatermarkFolder,
+                preferredResultAction: pendingWatermarkAction,
                 configuredWebToolURL: model.preferences.watermarkRemoverUrl
             )
             .preferredColorScheme(model.preferences.pageColorScheme.resolvedSheetColorScheme)
@@ -2028,7 +2036,7 @@ struct BrowserScreen: View {
         case .extensions:
             showExtensions = true
         case .capture:
-            showCaptureMenu = true
+            showLiveCapture = true
         case .watermark:
             showWatermarkRemover = true
         case .bookshelf:
