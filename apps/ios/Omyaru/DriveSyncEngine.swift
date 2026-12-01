@@ -1370,6 +1370,13 @@ final class DriveSyncManager: NSObject, ObservableObject, ASWebAuthenticationPre
                 return String(key[..<slash])
             })
             for entity in beforeEntities where !currentEntities.contains(entity) {
+                // Rollout safety: never emit $deleted tombstones for legacy pre-update default-tab
+                // baseline entries (groupId == null), so un-updated devices keep their default tabs.
+                if entity.hasPrefix("tabs/") {
+                    let prevGroup = before["\(entity)/groupId"]
+                    let hasCustomGroup = (prevGroup as? String).map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+                    if !hasCustomGroup { continue }
+                }
                 changes["\(entity)/$deleted"] = NSNumber(value: true)
             }
             guard !changes.isEmpty else {
@@ -1560,25 +1567,26 @@ final class DriveSyncManager: NSObject, ObservableObject, ASWebAuthenticationPre
             fields["groups/\(gid)/name"] = group.name.isEmpty ? "그룹" : String(group.name.prefix(40))
         }
 
-        let regularTabs = browser.tabs.filter { !$0.isPrivate && $0.groupID != BrowserModel.privateGroupID }.prefix(500)
-        for (idx, tab) in regularTabs.enumerated() {
+        // Default ungrouped tabs ("기본") stay local-only per device;
+        // only user-created tab groups and their tabs synchronize across PC / Android / iOS.
+        let customGroupTabs = browser.tabs.filter { tab in
+            guard !tab.isPrivate && tab.groupID != BrowserModel.privateGroupID else { return false }
+            let isDefaultGroup = (defaultGroupByProfile[tab.profileID] == tab.groupID) || (tab.groupID == BrowserModel.defaultGroupID)
+            if isDefaultGroup { return false }
+            let gid = replica.wireID(forUUID: tab.groupID)
+            return validCustomGroupWires.contains(gid)
+        }.prefix(500)
+        for (idx, tab) in customGroupTabs.enumerated() {
             let tid = replica.wireID(forUUID: tab.id)
             let pid = profileWireByUUID[tab.profileID] ?? "default"
-            let isDefaultGroup = (defaultGroupByProfile[tab.profileID] == tab.groupID) || (tab.groupID == BrowserModel.defaultGroupID)
-            let groupValue: Any
-            if isDefaultGroup {
-                groupValue = NSNull()
-            } else {
-                let gid = replica.wireID(forUUID: tab.groupID)
-                groupValue = validCustomGroupWires.contains(gid) ? gid : NSNull()
-            }
+            let gid = replica.wireID(forUUID: tab.groupID)
             let safeTitle = tab.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "새 탭" : String(tab.title.prefix(200))
             let trimmedURL = tab.url.trimmingCharacters(in: .whitespacesAndNewlines)
             let safeURL = (trimmedURL.hasPrefix("http://") || trimmedURL.hasPrefix("https://")) ? String(trimmedURL.prefix(8192)) : "about:blank"
             fields["tabs/\(tid)/title"] = safeTitle
             fields["tabs/\(tid)/url"] = safeURL
             fields["tabs/\(tid)/profileId"] = pid
-            fields["tabs/\(tid)/groupId"] = groupValue
+            fields["tabs/\(tid)/groupId"] = gid
             fields["tabs/\(tid)/order"] = idx
         }
 
@@ -1622,7 +1630,11 @@ final class DriveSyncManager: NSObject, ObservableObject, ASWebAuthenticationPre
             }
             if replica.needsTabClear {
                 browser.isApplyingRemoteSync = true
-                browser.tabs.removeAll { !$0.isPrivate }
+                let defaultGroupIDs = Set(browser.profiles.map { profile in
+                    let pid = replica.wireID(forUUID: profile.id, isProfile: true)
+                    return Self.defaultGroupIDForProfile(profile.id, profileWireID: pid, groups: browser.groups)
+                } + [BrowserModel.defaultGroupID])
+                browser.tabs.removeAll { !$0.isPrivate && !defaultGroupIDs.contains($0.groupID) }
                 browser.isApplyingRemoteSync = false
             }
             try? replica.save()
@@ -1777,8 +1789,12 @@ final class DriveSyncManager: NSObject, ObservableObject, ASWebAuthenticationPre
         for tid in remote.tabs.keys {
             remoteTabIDs.insert(replica.uuid(forWireID: tid))
         }
+        let localDefaultGroupIDs = Set(browser.profiles.map { profile in
+            let pid = replica.wireID(forUUID: profile.id, isProfile: true)
+            return Self.defaultGroupIDForProfile(profile.id, profileWireID: pid, groups: browser.groups)
+        } + [BrowserModel.defaultGroupID])
         browser.tabs.removeAll { tab in
-            guard !tab.isPrivate else { return false }
+            guard !tab.isPrivate && !localDefaultGroupIDs.contains(tab.groupID) else { return false }
             if remoteTabIDs.contains(tab.id) { return false }
             if tab.url == "about:blank" {
                 return (remoteTabCountByProfile[tab.profileID] ?? 0) > 0
@@ -1798,6 +1814,11 @@ final class DriveSyncManager: NSObject, ObservableObject, ASWebAuthenticationPre
         let existingProfilesByID = Dictionary(uniqueKeysWithValues: browser.profiles.map { ($0.id, $0) })
         let existingTabsByID = Dictionary(uniqueKeysWithValues: browser.tabs.map { ($0.id, $0) })
         let privateTabs = browser.tabs.filter { $0.isPrivate }
+        let existingDefaultGroupIDs = Set(browser.profiles.map { profile in
+            let pid = replica.wireID(forUUID: profile.id, isProfile: true)
+            return Self.defaultGroupIDForProfile(profile.id, profileWireID: pid, groups: browser.groups)
+        } + [BrowserModel.defaultGroupID])
+        let localDefaultTabs = browser.tabs.filter { !$0.isPrivate && existingDefaultGroupIDs.contains($0.groupID) }
 
         // 1. Build synced profiles
         let sortedProfileEntries = projected.profiles.sorted { a, b in
@@ -1865,25 +1886,22 @@ final class DriveSyncManager: NSObject, ObservableObject, ASWebAuthenticationPre
             return oa == ob ? a.key < b.key : oa < ob
         }
 
-        var nextRegularTabs: [BrowserTab] = []
+        var nextCustomSyncedTabs: [BrowserTab] = []
+        var syncedCustomTabIDs = Set<UUID>()
         for (tid, row) in sortedTabEntries.prefix(500) {
             guard let url = row["url"] as? String,
-                  let pid = row["profileId"] as? String else { continue }
+                  let pid = row["profileId"] as? String,
+                  let rawGID = row["groupId"] as? String,
+                  !rawGID.isEmpty,
+                  rawGID != "__private_workspace__",
+                  rawGID != "00000000000000000000000000000002" else { continue }
             let title = (row["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "새 탭"
             let pUUID = profileUUIDByWireID[pid] ?? nextProfiles[0].id
-            let defGroupID = defaultGroupByProfile[pUUID] ?? BrowserModel.defaultGroupID
-            let resolvedGroupID: UUID
-            if let rawGID = row["groupId"] as? String,
-               !rawGID.isEmpty,
-               rawGID != "00000000000000000000000000000002",
-               let mapped = validGroupUUIDByWireAndProfile["\(pUUID.uuidString)|\(rawGID)"] {
-                resolvedGroupID = mapped
-            } else {
-                resolvedGroupID = defGroupID
-            }
+            guard let resolvedGroupID = validGroupUUIDByWireAndProfile["\(pUUID.uuidString)|\(rawGID)"] else { continue }
             let tUUID = replica.uuid(forWireID: tid)
             let local = existingTabsByID[tUUID]
-            nextRegularTabs.append(BrowserTab(
+            syncedCustomTabIDs.insert(tUUID)
+            nextCustomSyncedTabs.append(BrowserTab(
                 id: tUUID,
                 title: title,
                 url: url,
@@ -1896,7 +1914,20 @@ final class DriveSyncManager: NSObject, ObservableObject, ASWebAuthenticationPre
             ))
         }
 
-        let nextAllTabs = nextRegularTabs + privateTabs
+        // Preserve this iPhone/iPad's untouched local default tabs ("기본" group) alongside synced custom-group tabs.
+        let validProfileUUIDs = Set(nextProfiles.map(\.id))
+        let preservedLocalDefaults: [BrowserTab] = localDefaultTabs.compactMap { tab in
+            if syncedCustomTabIDs.contains(tab.id) { return nil }
+            let resolvedProfile = validProfileUUIDs.contains(tab.profileID) ? tab.profileID : nextProfiles[0].id
+            let resolvedDefGroup = defaultGroupByProfile[resolvedProfile] ?? BrowserModel.defaultGroupID
+            if tab.profileID == resolvedProfile && tab.groupID == resolvedDefGroup { return tab }
+            var adjusted = tab
+            adjusted.profileID = resolvedProfile
+            adjusted.groupID = resolvedDefGroup
+            return adjusted
+        }
+
+        let nextAllTabs = preservedLocalDefaults + nextCustomSyncedTabs + privateTabs
 
         // 4. Resolve active profile / group / tab without kicking the user out of their current view unless deleted
         let nextActiveProfileID = nextProfiles.contains(where: { $0.id == browser.activeProfileID })
