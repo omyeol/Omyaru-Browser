@@ -18,11 +18,11 @@
       "versions": [
         {
           "version": "1.0.10",
-          "buildVersion": "118",
+          "buildVersion": "119",
           "date": "2026-12-01",
-          "localizedDescription": "v1.0.10 (build 118): 캡처 버튼 1탭 즉시 영역 캡처 진입, 캡처 도구 내 시크릿 워터마크 삭제 체크박스 통합, 시크릿 웹 워터마크 삭제 자동 주입 및 결과 이미지 다운로드 시 책장 폴더 선택·저장 / 클립보드 복사 / PNG 저장 선택 바 추가.",
-          "downloadURL": "https://github.com/omyeol/Omyaru-Browser/releases/download/v1.0.10/Omyaru-v1.0.10-b118-ios.ipa",
-          "size": 6849309,
+          "localizedDescription": "v1.0.10 (build 119): 캡처 버튼 1탭 즉시 영역 캡처 진입, 캡처 도구 내 시크릿 워터마크 삭제 체크박스 통합, 시크릿 웹 워터마크 삭제 자동 주입 및 결과 이미지 다운로드 시 책장 폴더 선택·저장 / 클립보드 복사 / PNG 저장 선택 바 추가.",
+          "downloadURL": "https://github.com/omyeol/Omyaru-Browser/releases/download/v1.0.10/Omyaru-v1.0.10-b119-ios.ipa",
+          "size": 6854905,
           "minOSVersion": "16.0"
         }
       ],
