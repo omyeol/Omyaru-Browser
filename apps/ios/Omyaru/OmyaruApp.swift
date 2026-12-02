@@ -664,8 +664,12 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     static let privateGroupID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
     static let defaultProfileID = UUID(uuidString: "00000000-0000-0000-0000-000000000010")!
     static let defaultGroupID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
-    static let appVersionName = "1.0.7"
-    static let appBuildNumber = 116
+    static let localTabGroupName = "로컬 탭"
+    static var localDeviceSymbol: String {
+        UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+    }
+    static let appVersionName = "1.0.10"
+    static let appBuildNumber = 120
 
     var isApplyingRemoteSync: Bool = false
 
@@ -768,7 +772,7 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
 
     override init() {
         let defaultProfile = BrowserProfile(id: Self.defaultProfileID, name: "개인", icon: "person.fill", colorHex: "#0A84FF")
-        let defaultGroup = BrowserGroup(id: Self.defaultGroupID, profileID: Self.defaultProfileID, name: "기본")
+        let defaultGroup = BrowserGroup(id: Self.defaultGroupID, profileID: Self.defaultProfileID, name: Self.localTabGroupName)
         let defaultBookmarks: [BrowserBookmark] = [
             BrowserBookmark(title: "DuckDuckGo", url: "https://duckduckgo.com"),
             BrowserBookmark(title: "네이버", url: "https://www.naver.com"),
@@ -785,7 +789,12 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         if let data = UserDefaults.standard.data(forKey: Self.stateKey),
            let saved = try? JSONDecoder().decode(PersistedState.self, from: data) {
             let resolvedProfiles = saved.profiles.isEmpty ? [defaultProfile] : saved.profiles
-            let resolvedGroups = saved.groups.isEmpty ? [defaultGroup] : saved.groups
+            let rawGroups = saved.groups.isEmpty ? [defaultGroup] : saved.groups
+            let resolvedGroups = rawGroups.map { g in
+                (g.id == Self.defaultGroupID || g.name == "기본")
+                    ? BrowserGroup(id: g.id, profileID: g.profileID, name: Self.localTabGroupName)
+                    : g
+            }
             let regularTabs = savedPrefs.restoreTabs ? saved.tabs.filter { !$0.isPrivate } : []
             let initialTab = BrowserTab(profileID: resolvedProfiles[0].id, groupID: resolvedGroups[0].id)
             let resolvedTabs = regularTabs.isEmpty ? [initialTab] : regularTabs
@@ -898,12 +907,25 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         [Self.privateGroupID] + profileGroups.map(\.id)
     }
 
+    func isLocalDefaultGroup(_ groupID: UUID) -> Bool {
+        guard groupID != Self.privateGroupID else { return false }
+        if groupID == Self.defaultGroupID { return true }
+        if let g = groups.first(where: { $0.id == groupID }) {
+            if g.name == Self.localTabGroupName || g.name == "기본" { return true }
+            if let firstForProfile = groups.first(where: { $0.profileID == g.profileID }), firstForProfile.id == groupID {
+                return true
+            }
+        }
+        return false
+    }
+
     var activeGroupDisplayName: String {
         if activeGroupID == Self.privateGroupID { return "비공개" }
+        if isLocalDefaultGroup(activeGroupID) { return Self.localTabGroupName }
         if let g = groups.first(where: { $0.id == activeGroupID }) {
-            return g.name == "기본" ? activeProfile.name : g.name
+            return g.name
         }
-        return activeProfile.name
+        return Self.localTabGroupName
     }
 
     private static let twoPartPublicSuffixes: Set<String> = [
@@ -961,21 +983,20 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
 
     func groupDisplayName(for groupID: UUID) -> String {
         if groupID == Self.privateGroupID {
-            return "개인정보 보호"
+            return "비공개"
         }
-        if let firstGroup = profileGroups.first, groupID == firstGroup.id {
-            let count = tabs(forGroup: groupID).count
-            return "\(count)개의 탭"
+        if isLocalDefaultGroup(groupID) {
+            return Self.localTabGroupName
         }
         if let g = groups.first(where: { $0.id == groupID }) {
             return g.name
         }
-        return activeProfile.name
+        return Self.localTabGroupName
     }
 
     func groupHeaderTitle(for groupID: UUID) -> String? {
-        if groupID == Self.privateGroupID { return "개인정보 보호" }
-        if let firstGroup = profileGroups.first, groupID == firstGroup.id { return nil }
+        if groupID == Self.privateGroupID { return "비공개" }
+        if isLocalDefaultGroup(groupID) { return Self.localTabGroupName }
         return groups.first(where: { $0.id == groupID })?.name
     }
 
@@ -2513,7 +2534,7 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         guard profiles.contains(where: { $0.id == id }) else { return }
         activeProfileID = id
         if groups.filter({ $0.profileID == id }).isEmpty {
-            groups.append(BrowserGroup(profileID: id, name: "기본"))
+            groups.append(BrowserGroup(profileID: id, name: Self.localTabGroupName))
         }
         let targetGroup = groups.first(where: { $0.profileID == id })!.id
         selectGroup(targetGroup)
@@ -2524,7 +2545,7 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             profiles[idx] = profile
         } else if profiles.count < 8 {
             profiles.append(profile)
-            groups.append(BrowserGroup(profileID: profile.id, name: "기본"))
+            groups.append(BrowserGroup(profileID: profile.id, name: Self.localTabGroupName))
         }
         persist()
     }
@@ -2580,9 +2601,13 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
 
     func deleteGroup(_ id: UUID) {
         guard id != Self.privateGroupID else { return }
+        if isLocalDefaultGroup(id) {
+            status = "로컬 탭 그룹은 삭제할 수 없습니다."
+            return
+        }
         let siblings = profileGroups
         guard siblings.count > 1, let targetGroup = siblings.first(where: { $0.id != id }) else {
-            status = "기본 탭 그룹은 삭제할 수 없습니다."
+            status = "로컬 탭 그룹은 삭제할 수 없습니다."
             return
         }
         for i in tabs.indices where tabs[i].groupID == id && !tabs[i].isPrivate {
@@ -2599,6 +2624,7 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
 
     func moveGroup(_ groupID: UUID, toProfile targetProfileID: UUID) {
         guard groupID != Self.privateGroupID,
+              !isLocalDefaultGroup(groupID),
               profiles.contains(where: { $0.id == targetProfileID }),
               let idx = groups.firstIndex(where: { $0.id == groupID }) else { return }
         let oldProfileID = groups[idx].profileID
@@ -2608,7 +2634,7 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             tabs[i].profileID = targetProfileID
         }
         if groups.filter({ $0.profileID == oldProfileID }).isEmpty {
-            groups.append(BrowserGroup(profileID: oldProfileID, name: "기본"))
+            groups.append(BrowserGroup(profileID: oldProfileID, name: Self.localTabGroupName))
         }
         activeProfileID = targetProfileID
         selectGroup(groupID)

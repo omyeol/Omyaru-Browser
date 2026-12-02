@@ -585,7 +585,7 @@ struct TabGroupManagerSheet: View {
                         dismiss()
                     } label: {
                         HStack {
-                            Label("비공개 브라우징", systemImage: "hand.raised.fill")
+                            Label("비공개 브라우징", systemImage: "lock.fill")
                             Spacer()
                             Text("\(model.tabs.filter { $0.isPrivate }.count)개").font(.caption).foregroundStyle(.secondary)
                             if model.activeGroupID == BrowserModel.privateGroupID {
@@ -595,6 +595,7 @@ struct TabGroupManagerSheet: View {
                     }
 
                     ForEach(model.profileGroups) { group in
+                        let isLocal = model.isLocalDefaultGroup(group.id)
                         let count = model.tabs.filter { !$0.isPrivate && $0.profileID == model.activeProfileID && $0.groupID == group.id }.count
                         HStack {
                             Button {
@@ -602,7 +603,7 @@ struct TabGroupManagerSheet: View {
                                 dismiss()
                             } label: {
                                 HStack {
-                                    Label(group.name, systemImage: "folder")
+                                    Label(isLocal ? BrowserModel.localTabGroupName : group.name, systemImage: isLocal ? BrowserModel.localDeviceSymbol : "folder")
                                     Spacer()
                                     Text("\(count)개").font(.caption).foregroundStyle(.secondary)
                                     if model.activeGroupID == group.id {
@@ -612,36 +613,38 @@ struct TabGroupManagerSheet: View {
                             }
                             .buttonStyle(.plain)
 
-                            Menu {
-                                Button {
-                                    renamingGroup = group
-                                    renameText = group.name
-                                } label: {
-                                    Label("그룹 이름 변경", systemImage: "pencil")
-                                }
-                                if model.profiles.count > 1 {
-                                    Menu("다른 프로필로 이동") {
-                                        ForEach(model.profiles.filter { $0.id != model.activeProfileID }) { target in
-                                            Button {
-                                                model.moveGroup(group.id, toProfile: target.id)
-                                                dismiss()
-                                            } label: {
-                                                Label(target.name, systemImage: target.icon)
+                            if !isLocal {
+                                Menu {
+                                    Button {
+                                        renamingGroup = group
+                                        renameText = group.name
+                                    } label: {
+                                        Label("그룹 이름 변경", systemImage: "pencil")
+                                    }
+                                    if model.profiles.count > 1 {
+                                        Menu("다른 프로필로 이동") {
+                                            ForEach(model.profiles.filter { $0.id != model.activeProfileID }) { target in
+                                                Button {
+                                                    model.moveGroup(group.id, toProfile: target.id)
+                                                    dismiss()
+                                                } label: {
+                                                    Label(target.name, systemImage: target.icon)
+                                                }
                                             }
                                         }
                                     }
-                                }
-                                if model.profileGroups.count > 1 {
-                                    Button(role: .destructive) {
-                                        model.deleteGroup(group.id)
-                                    } label: {
-                                        Label("그룹 삭제", systemImage: "trash")
+                                    if model.profileGroups.count > 1 {
+                                        Button(role: .destructive) {
+                                            model.deleteGroup(group.id)
+                                        } label: {
+                                            Label("그룹 삭제", systemImage: "trash")
+                                        }
                                     }
+                                } label: {
+                                    Image(systemName: "ellipsis.circle")
+                                        .foregroundStyle(.secondary)
+                                        .padding(.leading, 6)
                                 }
-                            } label: {
-                                Image(systemName: "ellipsis.circle")
-                                    .foregroundStyle(.secondary)
-                                    .padding(.leading, 6)
                             }
                         }
                     }
@@ -709,12 +712,16 @@ struct TabBatchMoveSheet: View {
                     Section(profile.name) {
                         let pGroups = model.groups.filter { $0.profileID == profile.id }
                         ForEach(pGroups) { group in
+                            let isLocal = model.isLocalDefaultGroup(group.id)
                             Button {
                                 model.moveTabs(tabIDs, toProfile: profile.id, groupID: group.id)
                                 onMoved()
                                 dismiss()
                             } label: {
-                                Label("\(profile.name) · \(group.name)", systemImage: profile.icon)
+                                Label(
+                                    "\(profile.name) · \(isLocal ? BrowserModel.localTabGroupName : group.name)",
+                                    systemImage: isLocal ? BrowserModel.localDeviceSymbol : profile.icon
+                                )
                             }
                         }
                     }

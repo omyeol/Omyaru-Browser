@@ -3012,16 +3012,27 @@ struct TabOverview: View {
                     VStack(alignment: .leading, spacing: 12) {
                         // Exact Video Frames 00:16 -> 00:20: Large Bold Group Title ("무제", "만화", "만화 어허")
                         if let headerTitle {
-                            Text(headerTitle)
-                                .font(.system(size: 28, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(height: 38, alignment: .leading)
-                                .padding(.horizontal, 16)
+                            HStack(spacing: 8) {
+                                if groupID == BrowserModel.privateGroupID {
+                                    Image(systemName: "lock.fill")
+                                        .font(.system(size: 22, weight: .semibold))
+                                        .foregroundStyle(Color(hex: "#C4B2FF"))
+                                } else if model.isLocalDefaultGroup(groupID) {
+                                    Image(systemName: BrowserModel.localDeviceSymbol)
+                                        .font(.system(size: 22, weight: .semibold))
+                                        .foregroundStyle(Color(hex: "#7AD7F0"))
+                                }
+                                Text(headerTitle)
+                                    .font(.system(size: 28, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(height: 38, alignment: .leading)
+                            .padding(.horizontal, 16)
                         }
 
                         if groupTabs.isEmpty {
                             VStack(spacing: 10) {
-                                Image(systemName: groupID == BrowserModel.privateGroupID ? "hand.raised.fill" : "square.on.square")
+                                Image(systemName: groupID == BrowserModel.privateGroupID ? "lock.fill" : (model.isLocalDefaultGroup(groupID) ? BrowserModel.localDeviceSymbol : "square.on.square"))
                                     .font(.system(size: 36))
                                     .foregroundStyle(.white.opacity(0.4))
                                 Text(searchQuery.isEmpty ? "열려 있는 탭이 없습니다." : "일치하는 탭이 없습니다.")
@@ -4108,12 +4119,23 @@ struct TabOverview: View {
                                         }
                                     }
                                 } label: {
-                                    Text(model.groupDisplayName(for: groupID))
-                                        .font(.system(size: 14, weight: isCurrent ? .semibold : .medium))
-                                        .foregroundStyle(isCurrent ? .white : .white.opacity(0.60))
-                                        .lineLimit(1)
-                                        .padding(.horizontal, 14)
-                                        .frame(height: 36)
+                                    HStack(spacing: 5) {
+                                        if groupID == BrowserModel.privateGroupID {
+                                            Image(systemName: "lock.fill")
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundStyle(isCurrent ? .white : Color(hex: "#C4B2FF"))
+                                        } else if model.isLocalDefaultGroup(groupID) {
+                                            Image(systemName: BrowserModel.localDeviceSymbol)
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundStyle(isCurrent ? .white : Color(hex: "#7AD7F0"))
+                                        }
+                                        Text(model.groupDisplayName(for: groupID))
+                                            .font(.system(size: 14, weight: isCurrent ? .semibold : .medium))
+                                            .foregroundStyle(isCurrent ? .white : .white.opacity(0.60))
+                                            .lineLimit(1)
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .frame(height: 36)
                                         .background {
                                             if isCurrent {
                                                 Capsule()

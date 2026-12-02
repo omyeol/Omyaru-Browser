@@ -1495,9 +1495,27 @@ final class DriveSyncManager: NSObject, ObservableObject, ASWebAuthenticationPre
         case "PERSON": return "person.fill"
         case "WORK": return "briefcase.fill"
         case "STUDY": return "book.fill"
-        case "TRAVEL": return "airplane"
+        case "TRAVEL", "PLANE": return "airplane"
         case "GAMING": return "gamecontroller.fill"
         case "STAR": return "star.fill"
+        case "HEART": return "heart.fill"
+        case "MUSIC", "NOTE": return "music.note"
+        case "SUN": return "sun.max.fill"
+        case "MOON": return "moon.fill"
+        case "CLOUD": return "cloud.fill"
+        case "LEAF", "CLOVER": return "leaf.fill"
+        case "LIGHTNING": return "bolt.fill"
+        case "SPARK": return "sparkles"
+        case "COFFEE": return "cup.and.saucer.fill"
+        case "GEAR": return "gearshape.fill"
+        case "FLAG": return "flag.fill"
+        case "DIAMOND": return "diamond.fill"
+        case "COMPASS": return "safari.fill"
+        case "FLOWER": return "camera.macro"
+        case "SNOW": return "snowflake"
+        case "ANCHOR": return "shield.fill"
+        case "PENCIL": return "pencil"
+        case "CHECK": return "checkmark.circle.fill"
         default:
             let trimmed = wire.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty || trimmed == trimmed.uppercased() { return "person.fill" }
@@ -1509,10 +1527,28 @@ final class DriveSyncManager: NSObject, ObservableObject, ASWebAuthenticationPre
         switch symbol {
         case "person.fill": return "PERSON"
         case "briefcase.fill": return "WORK"
-        case "book.fill": return "STUDY"
+        case "book.fill", "graduationcap.fill": return "STUDY"
         case "airplane": return "TRAVEL"
         case "gamecontroller.fill": return "GAMING"
-        case "star.fill": return "STAR"
+        case "star.fill", "camera.fill": return "STAR"
+        case "heart.fill": return "HEART"
+        case "music.note", "film.fill": return "MUSIC"
+        case "sun.max.fill": return "SUN"
+        case "moon.fill": return "MOON"
+        case "cloud.fill": return "CLOUD"
+        case "leaf.fill": return "LEAF"
+        case "bolt.fill": return "LIGHTNING"
+        case "sparkles", "flame.fill": return "SPARK"
+        case "cup.and.saucer.fill": return "COFFEE"
+        case "gearshape.fill": return "GEAR"
+        case "flag.fill": return "FLAG"
+        case "diamond.fill": return "DIAMOND"
+        case "safari.fill", "globe": return "COMPASS"
+        case "camera.macro": return "FLOWER"
+        case "snowflake": return "SNOW"
+        case "shield.fill": return "ANCHOR"
+        case "pencil": return "PENCIL"
+        case "checkmark.circle.fill": return "CHECK"
         default:
             let trimmed = symbol.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? "PERSON" : trimmed
@@ -1528,7 +1564,7 @@ final class DriveSyncManager: NSObject, ObservableObject, ASWebAuthenticationPre
         if groups.contains(where: { $0.profileID == profileID && $0.id == canonical }) {
             return canonical
         }
-        if let firstDefault = groups.first(where: { $0.profileID == profileID && $0.name == "기본" }) {
+        if let firstDefault = groups.first(where: { $0.profileID == profileID && ($0.name == BrowserModel.localTabGroupName || $0.name == "기본") }) {
             return firstDefault.id
         }
         return canonical
@@ -1754,7 +1790,7 @@ final class DriveSyncManager: NSObject, ObservableObject, ASWebAuthenticationPre
 
         for i in browser.groups.indices {
             let g = browser.groups[i]
-            if g.name == "기본" { continue }
+            if g.name == BrowserModel.localTabGroupName || g.name == "기본" { continue }
             let key = "\(g.profileID.uuidString)|\(g.name.lowercased())"
             if let remoteUUID = remoteGroupByKey[key], remoteUUID != g.id {
                 remappedGroups[g.id] = remoteUUID
@@ -1820,10 +1856,22 @@ final class DriveSyncManager: NSObject, ObservableObject, ASWebAuthenticationPre
         } + [BrowserModel.defaultGroupID])
         let localDefaultTabs = browser.tabs.filter { !$0.isPrivate && existingDefaultGroupIDs.contains($0.groupID) }
 
-        // 1. Build synced profiles
+        // 1. Build synced profiles (preserve explicit order, keep local order for legacy entries, append brand-new profiles at bottom)
+        var localProfileIndexByWire: [String: Int] = [:]
+        for (idx, p) in browser.profiles.enumerated() {
+            localProfileIndexByWire[replica.wireID(forUUID: p.id, isProfile: true)] = idx
+        }
         let sortedProfileEntries = projected.profiles.sorted { a, b in
-            let oa = (a.value["order"] as? NSNumber)?.intValue ?? (a.key == "default" ? -1 : Int.max)
-            let ob = (b.value["order"] as? NSNumber)?.intValue ?? (b.key == "default" ? -1 : Int.max)
+            func effectiveOrder(_ entry: (key: String, value: [String: Any])) -> Int {
+                if let explicit = (entry.value["order"] as? NSNumber)?.intValue, explicit >= 0 {
+                    return explicit
+                }
+                if entry.key == "default" { return 0 }
+                if let localIdx = localProfileIndexByWire[entry.key] { return localIdx }
+                return Int.max / 2
+            }
+            let oa = effectiveOrder(a)
+            let ob = effectiveOrder(b)
             if oa != ob { return oa < ob }
             if a.key == "default" { return true }
             if b.key == "default" { return false }
@@ -1853,7 +1901,7 @@ final class DriveSyncManager: NSObject, ObservableObject, ASWebAuthenticationPre
             profileUUIDByWireID["default"] = BrowserModel.defaultProfileID
         }
 
-        // 2. Build synced groups (each profile gets its synthetic default "기본" group first, followed by all synced custom groups!)
+        // 2. Build synced groups (each profile gets its synthetic local "로컬 탭" group first, followed by all synced custom groups!)
         var nextGroups: [BrowserGroup] = []
         var defaultGroupByProfile: [UUID: UUID] = [:]
         var validGroupUUIDByWireAndProfile: [String: UUID] = [:]
@@ -1862,7 +1910,7 @@ final class DriveSyncManager: NSObject, ObservableObject, ASWebAuthenticationPre
             let pWire = replica.wireID(forUUID: profile.id, isProfile: true)
             let defGroupID = Self.defaultGroupIDForProfile(profile.id, profileWireID: pWire, groups: browser.groups)
             defaultGroupByProfile[profile.id] = defGroupID
-            nextGroups.append(BrowserGroup(id: defGroupID, profileID: profile.id, name: "기본"))
+            nextGroups.append(BrowserGroup(id: defGroupID, profileID: profile.id, name: BrowserModel.localTabGroupName))
         }
 
         let sortedGroupEntries = projected.groups.sorted { $0.key < $1.key }
