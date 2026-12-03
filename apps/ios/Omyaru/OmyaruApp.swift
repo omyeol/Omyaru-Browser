@@ -669,7 +669,7 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
     }
     static let appVersionName = "1.0.10"
-    static let appBuildNumber = 121
+    static let appBuildNumber = 122
 
     var isApplyingRemoteSync: Bool = false
 

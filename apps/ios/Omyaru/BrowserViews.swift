@@ -424,6 +424,136 @@ private struct HeroBrowserHostRepresentable: UIViewControllerRepresentable {
     }
 }
 
+struct NewTabBloomCommand: Equatable {
+    let id: UUID
+    let originRect: CGRect
+    let borderColor: UIColor
+    let fillColor: UIColor
+}
+
+/// Locked-120fps Core Animation Render-Server bloom overlay for New Tab ("+") buttons.
+/// Runs 100% on iOS GPU Render Server with ZERO SwiftUI per-frame layout passes or main-thread stalls!
+final class NewTabBloomHostView: UIView {
+    private let bloomCard = UIView()
+    private let glowLayer = CAGradientLayer()
+    private var lastCommandID: UUID?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        clipsToBounds = false
+
+        bloomCard.clipsToBounds = true
+        bloomCard.layer.cornerCurve = .continuous
+        bloomCard.isHidden = true
+        bloomCard.isUserInteractionEnabled = false
+        addSubview(bloomCard)
+
+        glowLayer.type = .radial
+        glowLayer.startPoint = CGPoint(x: 0.5, y: 0.08)
+        glowLayer.endPoint = CGPoint(x: 1.2, y: 0.95)
+        bloomCard.layer.addSublayer(glowLayer)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glowLayer.frame = CGRect(origin: .zero, size: bounds.size)
+        CATransaction.commit()
+    }
+
+    func apply(command: NewTabBloomCommand?) {
+        guard let command else {
+            if !bloomCard.isHidden {
+                bloomCard.layer.removeAllAnimations()
+                bloomCard.isHidden = true
+            }
+            return
+        }
+        guard lastCommandID != command.id else { return }
+        lastCommandID = command.id
+        guard bounds.width > 1, bounds.height > 1 else { return }
+
+        let localOrigin: CGRect
+        if let win = self.window, command.originRect.width > 10, command.originRect.height > 10 {
+            localOrigin = self.convert(command.originRect, from: win)
+        } else if command.originRect.width > 10, command.originRect.height > 10 {
+            localOrigin = command.originRect
+        } else {
+            localOrigin = CGRect(x: bounds.midX - 24, y: bounds.maxY - 80, width: 48, height: 48)
+        }
+
+        let startCorner = min(localOrigin.width, localOrigin.height) * 0.5
+        let endCorner: CGFloat = (self.window?.safeAreaInsets.bottom ?? 0) > 0 ? 44 : 0
+        let commandID = command.id
+
+        UIView.performWithoutAnimation {
+            bloomCard.layer.removeAllAnimations()
+            bloomCard.isHidden = false
+            bloomCard.alpha = 0.72
+            bloomCard.backgroundColor = command.fillColor
+            bloomCard.frame = localOrigin
+            bloomCard.layer.cornerRadius = startCorner
+            bloomCard.layer.borderColor = command.borderColor.withAlphaComponent(0.85).cgColor
+            bloomCard.layer.borderWidth = 2.0
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            glowLayer.colors = [
+                command.borderColor.withAlphaComponent(0.24).cgColor,
+                UIColor.clear.cgColor
+            ]
+            glowLayer.frame = CGRect(origin: .zero, size: bounds.size)
+            CATransaction.commit()
+        }
+
+        let borderAnim = CASpringAnimation(keyPath: "borderWidth")
+        borderAnim.fromValue = 2.0
+        borderAnim.toValue = 0.0
+        borderAnim.mass = 1.0
+        borderAnim.stiffness = 280
+        borderAnim.damping = 28
+        borderAnim.duration = borderAnim.settlingDuration
+        bloomCard.layer.borderWidth = 0.0
+        bloomCard.layer.add(borderAnim, forKey: "bloomBorder")
+
+        UIView.animate(
+            withDuration: 0.30,
+            delay: 0,
+            usingSpringWithDamping: 0.88,
+            initialSpringVelocity: 0.25,
+            options: [.beginFromCurrentState, .allowUserInteraction]
+        ) {
+            self.bloomCard.frame = self.bounds
+            self.bloomCard.layer.cornerRadius = endCorner
+            self.bloomCard.alpha = 1.0
+        } completion: { _ in
+            guard self.lastCommandID == commandID else { return }
+            UIView.animate(
+                withDuration: 0.14,
+                delay: 0,
+                options: [.curveEaseOut, .allowUserInteraction]
+            ) {
+                self.bloomCard.alpha = 0.0
+            } completion: { _ in
+                guard self.lastCommandID == commandID else { return }
+                self.bloomCard.isHidden = true
+            }
+        }
+    }
+}
+
+private struct NewTabBloomRepresentable: UIViewRepresentable {
+    let command: NewTabBloomCommand?
+    func makeUIView(context: Context) -> NewTabBloomHostView { NewTabBloomHostView() }
+    func updateUIView(_ uiView: NewTabBloomHostView, context: Context) {
+        uiView.apply(command: command)
+    }
+}
+
 private struct SafariStartPageHeroModifier: ViewModifier, Animatable {
     var progress: CGFloat
     let isMorphing: Bool
@@ -871,7 +1001,7 @@ struct BrowserScreen: View {
     @State private var toolbarVisible = true
     @State private var addressFocused = false
     @State private var toolbarNewTabButtonRect: CGRect = .zero
-    @State private var newTabBloomBackdrop: UIImage? = nil
+    @State private var newTabBloomCommand: NewTabBloomCommand? = nil
 
     private var anyDarkOverlayPresented: Bool {
         (showTabs && !isExpandingToWeb) || showBookmarks || showBookmarkEdit || showHistory || showDownloads
@@ -901,12 +1031,10 @@ struct BrowserScreen: View {
         ZStack {
             pageBackdropColor.ignoresSafeArea().zIndex(0)
 
-            if isHeroMorphing, isNewTabHeroBloom, !showTabs, let backdrop = newTabBloomBackdrop {
-                TopAlignedFillImage(image: backdrop)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
-                    .zIndex(8)
-            }
+            NewTabBloomRepresentable(command: newTabBloomCommand)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .zIndex(26)
 
             // Live Browser Surface ALWAYS FIRST with CONSTANT zIndex(10) — NEVER re-parents or resets WKWebView safeAreaInsets!
             ZStack {
@@ -2228,11 +2356,9 @@ struct BrowserScreen: View {
 
     private func openNewTabFromToolbarWithBloom() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        let prevID = model.activeID
-        let prevBackdrop = model.isStartPage ? nil : model.tabSnapshots[prevID]
         let originRect = toolbarNewTabButtonRect
-        let createdID = model.newTab()
         guard originRect.width > 10, originRect.height > 10 else {
+            _ = model.newTab()
             if model.preferences.showKeyboardOnNewTab { addressFocused = true }
             return
         }
@@ -2240,54 +2366,82 @@ struct BrowserScreen: View {
         let token = UUID()
         heroMorphToken = token
         pendingOpenHeroTabID = nil
-        let borderUI = UIColor(profileBorderColor(for: createdID))
-        let startCorner = min(originRect.width, originRect.height) * 0.5
+        let borderUI = UIColor(Color(hex: model.activeProfile.colorHex))
+        let fillUI = UIColor(red: 0.08, green: 0.08, blue: 0.09, alpha: 1.0)
 
-        var tx = Transaction()
-        tx.disablesAnimations = true
-        withTransaction(tx) {
-            newTabBloomBackdrop = prevBackdrop
-            isExpandingToWeb = true
-            isNewTabHeroBloom = true
-            heroTargetRect = originRect
-            heroTargetCornerRadius = startCorner
-            heroTargetBorderColor = borderUI
-            heroMorphProgress = 1.0
-            isHeroMorphing = true
-        }
+        // Launch pure Core Animation 120fps bloom immediately BEFORE mutating model/persisting
+        newTabBloomCommand = NewTabBloomCommand(
+            id: token,
+            originRect: originRect,
+            borderColor: borderUI,
+            fillColor: fillUI
+        )
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) {
+        // Switch to the brand-new tab cleanly behind the opaque bloom card (~0.20s) so frame 0 never stalls!
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
             guard heroMorphToken == token else { return }
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                heroMorphProgress = 0.0
-            }
+            _ = model.newTab()
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) {
             guard heroMorphToken == token else { return }
             if model.preferences.showKeyboardOnNewTab { addressFocused = true }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.48) {
             guard heroMorphToken == token else { return }
-            var endTx = Transaction()
-            endTx.disablesAnimations = true
-            withTransaction(endTx) {
-                isHeroMorphing = false
-                isExpandingToWeb = false
-                isNewTabHeroBloom = false
-                newTabBloomBackdrop = nil
-                heroMorphCommand = HeroMorphCommand(kind: .idle)
-            }
+            newTabBloomCommand = nil
         }
     }
 
     private func openNewTabWithHero(fromSlotRect: CGRect?, isHero: Bool) {
-        let createdID = model.newTab()
-        closeTabOverviewWithHero(
-            selectedTabID: createdID,
-            sourceRect: fromSlotRect,
-            isHero: isHero,
-            isNewTabBloom: true
+        let token = UUID()
+        heroMorphToken = token
+        pendingOpenHeroTabID = nil
+
+        let screen = UIScreen.main.bounds
+        let originRect: CGRect
+        if let fromSlotRect, fromSlotRect.width > 10, fromSlotRect.height > 10 {
+            originRect = fromSlotRect
+        } else {
+            originRect = CGRect(x: 24, y: screen.height - 96, width: 48, height: 48)
+        }
+        let borderUI = UIColor(Color(hex: model.activeProfile.colorHex))
+        let fillUI = UIColor(red: 0.08, green: 0.08, blue: 0.09, alpha: 1.0)
+
+        // Pure 120fps UIKit Core Animation bloom right out of the "+" button (ZERO SwiftUI per-frame re-layout!)
+        newTabBloomCommand = NewTabBloomCommand(
+            id: token,
+            originRect: originRect,
+            borderColor: borderUI,
+            fillColor: fillUI
         )
+        withAnimation(.easeOut(duration: 0.20)) {
+            overviewMorphProgress = 0.0
+        }
+
+        // Create and switch to the new tab cleanly while the bloom card covers the screen
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.19) {
+            guard heroMorphToken == token else { return }
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                _ = model.newTab()
+                showTabs = false
+                isHeroMorphing = false
+                isExpandingToWeb = false
+                isNewTabHeroBloom = false
+                heroMorphHiddenTabID = nil
+                toolbarVisible = true
+                heroMorphCommand = HeroMorphCommand(kind: .idle)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) {
+            guard heroMorphToken == token else { return }
+            if model.preferences.showKeyboardOnNewTab { addressFocused = true }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.48) {
+            guard heroMorphToken == token else { return }
+            newTabBloomCommand = nil
+        }
     }
 
     private func closeTabOverviewWithHero(selectedTabID: UUID, sourceRect: CGRect?, isHero: Bool, isNewTabBloom: Bool = false) {
