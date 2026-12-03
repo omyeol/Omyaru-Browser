@@ -446,17 +446,21 @@ private struct SafariStartPageHeroModifier: ViewModifier, Animatable {
         let target = (cardRect.width > 20 && cardRect.height > 20)
             ? cardRect
             : CGRect(x: w * 0.5 - 88, y: h * 0.5 - 115, width: 176, height: 230)
-        let bloomFactor: CGFloat = (isNewTabBloom && isMorphing) ? (1.0 - 0.08 * t) : 1.0
+        let bloomFactor: CGFloat = 1.0
         let rawW = w + (target.width - w) * t
         let rawH = h + (target.height - h) * t
         let curW = rawW * bloomFactor
         let curH = rawH * bloomFactor
         let curX = target.minX * t + (rawW - curW) * 0.5
         let curY = target.minY * t + (rawH - curH) * 0.5
-        let scale = max(0.05, curW / w)
+        let scale = max(0.05, max(curW / w, curH / h))
         let corner: CGFloat = isMorphing ? (46 * (1 - t) + cardCornerRadius * t) : 0
-        let borderAlpha = isNewTabBloom ? 0.0 : Double(min(1.0, max(0.0, (t - 0.10) / 0.72)))
-        let contentAlpha = (isNewTabBloom && isMorphing) ? Double(min(1.0, max(0.0, (1.0 - t) / 0.32))) : 1.0
+        let borderAlpha = isNewTabBloom
+            ? Double(min(0.80, max(0.0, t * 0.92)))
+            : Double(min(1.0, max(0.0, (t - 0.10) / 0.72)))
+        let contentAlpha = (isNewTabBloom && isMorphing)
+            ? Double(min(1.0, max(0.38, 1.0 - 0.62 * t)))
+            : 1.0
 
         content
             .frame(width: w, height: h)
@@ -866,6 +870,8 @@ struct BrowserScreen: View {
     @State private var overviewMorphProgress: CGFloat = 1.0
     @State private var toolbarVisible = true
     @State private var addressFocused = false
+    @State private var toolbarNewTabButtonRect: CGRect = .zero
+    @State private var newTabBloomBackdrop: UIImage? = nil
 
     private var anyDarkOverlayPresented: Bool {
         (showTabs && !isExpandingToWeb) || showBookmarks || showBookmarkEdit || showHistory || showDownloads
@@ -894,6 +900,13 @@ struct BrowserScreen: View {
         }()
         ZStack {
             pageBackdropColor.ignoresSafeArea().zIndex(0)
+
+            if isHeroMorphing, isNewTabHeroBloom, !showTabs, let backdrop = newTabBloomBackdrop {
+                TopAlignedFillImage(image: backdrop)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .zIndex(8)
+            }
 
             // Live Browser Surface ALWAYS FIRST with CONSTANT zIndex(10) — NEVER re-parents or resets WKWebView safeAreaInsets!
             ZStack {
@@ -2006,6 +2019,19 @@ struct BrowserScreen: View {
             .frame(width: 48, height: 44)
             .contentShape(Rectangle())
             .opacity(isDisabled ? 0.35 : 1.0)
+            .background {
+                if shortcut == .newTab {
+                    GeometryReader { g in
+                        Color.clear
+                            .onAppear { toolbarNewTabButtonRect = g.frame(in: .global) }
+                            .onChange(of: g.frame(in: .global)) { rect in
+                                if rect.width > 10 && rect.height > 10 {
+                                    toolbarNewTabButtonRect = rect
+                                }
+                            }
+                    }
+                }
+            }
         }
         .buttonStyle(LiquidGlassPressStyle())
         .disabled(isDisabled)
@@ -2017,8 +2043,7 @@ struct BrowserScreen: View {
         case .forward: model.forward()
         case .home: model.home()
         case .newTab:
-            _ = model.newTab()
-            if model.preferences.showKeyboardOnNewTab { addressFocused = true }
+            openNewTabFromToolbarWithBloom()
         case .tabs:
             openTabOverviewWithHero()
         case .menu:
@@ -2201,6 +2226,60 @@ struct BrowserScreen: View {
         }
     }
 
+    private func openNewTabFromToolbarWithBloom() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let prevID = model.activeID
+        let prevBackdrop = model.isStartPage ? nil : model.tabSnapshots[prevID]
+        let originRect = toolbarNewTabButtonRect
+        let createdID = model.newTab()
+        guard originRect.width > 10, originRect.height > 10 else {
+            if model.preferences.showKeyboardOnNewTab { addressFocused = true }
+            return
+        }
+
+        let token = UUID()
+        heroMorphToken = token
+        pendingOpenHeroTabID = nil
+        let borderUI = UIColor(profileBorderColor(for: createdID))
+        let startCorner = min(originRect.width, originRect.height) * 0.5
+
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            newTabBloomBackdrop = prevBackdrop
+            isExpandingToWeb = true
+            isNewTabHeroBloom = true
+            heroTargetRect = originRect
+            heroTargetCornerRadius = startCorner
+            heroTargetBorderColor = borderUI
+            heroMorphProgress = 1.0
+            isHeroMorphing = true
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) {
+            guard heroMorphToken == token else { return }
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                heroMorphProgress = 0.0
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+            guard heroMorphToken == token else { return }
+            if model.preferences.showKeyboardOnNewTab { addressFocused = true }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) {
+            guard heroMorphToken == token else { return }
+            var endTx = Transaction()
+            endTx.disablesAnimations = true
+            withTransaction(endTx) {
+                isHeroMorphing = false
+                isExpandingToWeb = false
+                isNewTabHeroBloom = false
+                newTabBloomBackdrop = nil
+                heroMorphCommand = HeroMorphCommand(kind: .idle)
+            }
+        }
+    }
+
     private func openNewTabWithHero(fromSlotRect: CGRect?, isHero: Bool) {
         let createdID = model.newTab()
         closeTabOverviewWithHero(
@@ -2230,7 +2309,7 @@ struct BrowserScreen: View {
         } else {
             startRect = CGRect(x: screen.midX - 88, y: screen.midY - 115, width: 176, height: 230)
         }
-        let corner: CGFloat = isHero ? 22 : 18
+        let corner: CGFloat = isNewTabBloom ? min(startRect.width, startRect.height) * 0.5 : (isHero ? 22 : 18)
         let borderUI = UIColor(profileBorderColor(for: selectedTabID))
 
         var tx = Transaction()
@@ -2678,6 +2757,7 @@ struct TabOverview: View {
     @State private var preScrollActiveMinY: [UUID: CGFloat] = [:]
     @State private var closingGhosts: [ClosingTabGhost] = []
     @State private var groupViewportRects: [UUID: CGRect] = [:]
+    @State private var overviewPlusButtonRect: CGRect = .zero
     @FocusState private var searchFieldFocused: Bool
 
     init(
@@ -4089,8 +4169,21 @@ struct TabOverview: View {
             } else {
                 LiquidGlassCircleButton(systemImage: "plus", size: 48, iconSize: 20) {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    let slot = computeNewTabSlotRect(for: pagedGroupID)
-                    onNewTabWithHero(slot.rect, slot.isHero)
+                    let originRect = overviewPlusButtonRect.width > 10
+                        ? overviewPlusButtonRect
+                        : computeNewTabSlotRect(for: pagedGroupID).rect
+                    onNewTabWithHero(originRect, false)
+                }
+                .background {
+                    GeometryReader { g in
+                        Color.clear
+                            .onAppear { overviewPlusButtonRect = g.frame(in: .global) }
+                            .onChange(of: g.frame(in: .global)) { rect in
+                                if rect.width > 10 && rect.height > 10 {
+                                    overviewPlusButtonRect = rect
+                                }
+                            }
+                    }
                 }
             }
 
