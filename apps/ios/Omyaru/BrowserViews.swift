@@ -2118,51 +2118,83 @@ struct BrowserScreen: View {
         .contentShape(islandShape)
     }
 
+    @ViewBuilder
     private func androidToolbarButton(for shortcut: ToolbarShortcutAction) -> some View {
         let isDisabled = (shortcut == .back && !model.canGoBack) || (shortcut == .forward && !model.canGoForward)
-        return Button {
-            triggerToolbarShortcut(shortcut)
-        } label: {
-            Group {
-                if shortcut == .tabs {
-                    // Exact Android tab_count_background.xml: 22x22 rounded-5 square with 2pt border + count
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .strokeBorder(androidOnSurfaceColor, lineWidth: 1.9)
-                            .frame(width: 22, height: 22)
-                        Text(model.visibleTabs.count > 99 ? ":D" : "\(model.visibleTabs.count)")
-                            .font(.system(size: 11, weight: .bold).monospacedDigit())
-                            .foregroundStyle(androidOnSurfaceColor)
+        let navHistoryItems: [BrowserModel.TabNavHistoryItem] = {
+            if shortcut == .back && !isDisabled { return model.backHistoryItems() }
+            if shortcut == .forward && !isDisabled { return model.forwardHistoryItems() }
+            return []
+        }()
+        if (shortcut == .back || shortcut == .forward) && !navHistoryItems.isEmpty {
+            Menu {
+                Section(shortcut == .back ? "뒤로 가기 기록" : "앞으로 가기 기록") {
+                    ForEach(navHistoryItems) { item in
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            model.navigateToHistoryItem(item)
+                        } label: {
+                            Text(item.title)
+                            if !item.host.isEmpty && item.host.caseInsensitiveCompare(item.title) != .orderedSame {
+                                Text(item.host)
+                            }
+                        }
                     }
-                } else if shortcut == .menu {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(androidOnSurfaceColor)
-                } else {
-                    Image(systemName: shortcut.systemImage)
-                        .font(.system(size: 18, weight: .medium))
+                }
+            } label: {
+                androidToolbarButtonLabel(for: shortcut, isDisabled: isDisabled)
+            } primaryAction: {
+                triggerToolbarShortcut(shortcut)
+            }
+        } else {
+            Button {
+                triggerToolbarShortcut(shortcut)
+            } label: {
+                androidToolbarButtonLabel(for: shortcut, isDisabled: isDisabled)
+            }
+            .buttonStyle(LiquidGlassPressStyle())
+            .disabled(isDisabled)
+        }
+    }
+
+    private func androidToolbarButtonLabel(for shortcut: ToolbarShortcutAction, isDisabled: Bool) -> some View {
+        Group {
+            if shortcut == .tabs {
+                // Exact Android tab_count_background.xml: 22x22 rounded-5 square with 2pt border + count
+                ZStack {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(androidOnSurfaceColor, lineWidth: 1.9)
+                        .frame(width: 22, height: 22)
+                    Text(model.visibleTabs.count > 99 ? ":D" : "\(model.visibleTabs.count)")
+                        .font(.system(size: 11, weight: .bold).monospacedDigit())
                         .foregroundStyle(androidOnSurfaceColor)
                 }
+            } else if shortcut == .menu {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(androidOnSurfaceColor)
+            } else {
+                Image(systemName: shortcut.systemImage)
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(androidOnSurfaceColor)
             }
-            .frame(width: 48, height: 44)
-            .contentShape(Rectangle())
-            .opacity(isDisabled ? 0.35 : 1.0)
-            .background {
-                if shortcut == .newTab {
-                    GeometryReader { g in
-                        Color.clear
-                            .onAppear { toolbarNewTabButtonRect = g.frame(in: .global) }
-                            .onChange(of: g.frame(in: .global)) { rect in
-                                if rect.width > 10 && rect.height > 10 {
-                                    toolbarNewTabButtonRect = rect
-                                }
+        }
+        .frame(width: 48, height: 44)
+        .contentShape(Rectangle())
+        .opacity(isDisabled ? 0.35 : 1.0)
+        .background {
+            if shortcut == .newTab {
+                GeometryReader { g in
+                    Color.clear
+                        .onAppear { toolbarNewTabButtonRect = g.frame(in: .global) }
+                        .onChange(of: g.frame(in: .global)) { rect in
+                            if rect.width > 10 && rect.height > 10 {
+                                toolbarNewTabButtonRect = rect
                             }
-                    }
+                        }
                 }
             }
         }
-        .buttonStyle(LiquidGlassPressStyle())
-        .disabled(isDisabled)
     }
 
     private func triggerToolbarShortcut(_ action: ToolbarShortcutAction) {

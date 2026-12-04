@@ -669,7 +669,7 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
     }
     static let appVersionName = "1.0.10"
-    static let appBuildNumber = 122
+    static let appBuildNumber = 123
 
     var isApplyingRemoteSync: Bool = false
 
@@ -2705,6 +2705,80 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     }
 
     // MARK: - Page Controls, Find in Page, Zoom, Desktop Mode, Media PiP/Seek
+
+    struct TabNavHistoryItem: Identifiable {
+        let id: String
+        let title: String
+        let host: String
+        let url: String
+        let backForwardItem: WKBackForwardListItem?
+        let openerTabID: UUID?
+    }
+
+    func backHistoryItems() -> [TabNavHistoryItem] {
+        var items: [TabNavHistoryItem] = []
+        if let wv = webViews[activeID] {
+            let backList = wv.backForwardList.backList.reversed()
+            for (idx, item) in backList.prefix(30).enumerated() {
+                let urlStr = item.url.absoluteString
+                if urlStr.isEmpty || urlStr == "about:blank" { continue }
+                let host = item.url.host?.replacingOccurrences(of: "www.", with: "") ?? urlStr
+                let title = (item.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                items.append(TabNavHistoryItem(
+                    id: "back-\(idx)-\(urlStr)",
+                    title: title.isEmpty ? host : title,
+                    host: host,
+                    url: urlStr,
+                    backForwardItem: item,
+                    openerTabID: nil
+                ))
+            }
+        }
+        if let openerID = activeTabOpenerID, let opener = tabs.first(where: { $0.id == openerID }) {
+            let host = URL(string: opener.url)?.host?.replacingOccurrences(of: "www.", with: "") ?? ""
+            let title = opener.title.isEmpty ? (host.isEmpty ? "이전 탭" : host) : opener.title
+            items.append(TabNavHistoryItem(
+                id: "opener-\(openerID.uuidString)",
+                title: "이전 탭: \(title)",
+                host: host,
+                url: opener.url,
+                backForwardItem: nil,
+                openerTabID: openerID
+            ))
+        }
+        return items
+    }
+
+    func forwardHistoryItems() -> [TabNavHistoryItem] {
+        guard let wv = webViews[activeID] else { return [] }
+        var items: [TabNavHistoryItem] = []
+        for (idx, item) in wv.backForwardList.forwardList.prefix(30).enumerated() {
+            let urlStr = item.url.absoluteString
+            if urlStr.isEmpty || urlStr == "about:blank" { continue }
+            let host = item.url.host?.replacingOccurrences(of: "www.", with: "") ?? urlStr
+            let title = (item.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            items.append(TabNavHistoryItem(
+                id: "fwd-\(idx)-\(urlStr)",
+                title: title.isEmpty ? host : title,
+                host: host,
+                url: urlStr,
+                backForwardItem: item,
+                openerTabID: nil
+            ))
+        }
+        return items
+    }
+
+    func navigateToHistoryItem(_ item: TabNavHistoryItem) {
+        if let bf = item.backForwardItem, let wv = webViews[activeID] {
+            wv.go(to: bf)
+        } else if let openerID = item.openerTabID {
+            close(activeID)
+            if activeID != openerID, tabs.contains(where: { $0.id == openerID }) {
+                select(openerID)
+            }
+        }
+    }
 
     func back() {
         if let wv = webViews[activeID], wv.canGoBack {
