@@ -1053,6 +1053,13 @@ struct BrowserScreen: View {
                                     .padding(.top, safeTop)
                                     .padding(.bottom, screenSafeAreaInsets.bottom)
                             }
+                            .simultaneousGesture(
+                                TapGesture().onEnded {
+                                    if addressFocused {
+                                        addressFocused = false
+                                    }
+                                }
+                            )
                             .frame(width: w, height: h)
                             .modifier(
                                 SafariStartPageHeroModifier(
@@ -1162,15 +1169,8 @@ struct BrowserScreen: View {
                     }
                 }
 
-                // Tap anywhere outside the URL island / suggestions to dismiss keyboard cleanly
-                if addressFocused && !showTabs && !isHeroMorphing {
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            addressFocused = false
-                        }
-                }
+                // Note: keyboard dismissal on webpage tap is handled by a non-blocking simultaneous
+                // UITapGestureRecognizer attached to WKWebView (so dragging/scrolling stays unlocked while editing URL).
 
                 // Floating Status Toast + Single Continuous Morphing Liquid Glass URL Island
                 VStack(spacing: 6) {
@@ -1415,6 +1415,7 @@ struct BrowserScreen: View {
             if !addressFocused { syncAddressField() }
         }
         .onChange(of: addressFocused) { focused in
+            model.isAddressFocused = focused
             if focused {
                 if model.isChromeCollapsed || model.chromeCollapseProgress > 0.001 {
                     model.setChromeCollapsed(false, animated: true)
@@ -5603,7 +5604,7 @@ private struct SafariAddressTextField: UIViewRepresentable {
         tf.textAlignment = .left
         tf.borderStyle = .none
         tf.backgroundColor = .clear
-        tf.keyboardType = .URL
+        tf.keyboardType = .webSearch
         tf.returnKeyType = .go
         tf.autocapitalizationType = .none
         tf.autocorrectionType = .no

@@ -660,7 +660,7 @@ struct BrowserPreferences: Codable, Equatable {
 // MARK: - Main Browser ViewModel & WebKit Controller
 
 @MainActor
-final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, UIScrollViewDelegate {
+final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     static let privateGroupID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
     static let defaultProfileID = UUID(uuidString: "00000000-0000-0000-0000-000000000010")!
     static let defaultGroupID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
@@ -669,9 +669,13 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
     }
     static let appVersionName = "1.0.10"
-    static let appBuildNumber = 123
+    static let appBuildNumber = 124
 
     var isApplyingRemoteSync: Bool = false
+    var isAddressFocused: Bool = false
+    private static let interactionStateMagic: [UInt8] = [0x4F, 0x4D, 0x59, 0x53] // "OMYS"
+    private static let maxInteractionStateBytes = 4 * 1024 * 1024
+    private let interactionStateQueue = DispatchQueue(label: "cuttan.omyaru.interactionState", qos: .utility)
 
     @Published var profiles: [BrowserProfile]
     @Published var groups: [BrowserGroup]
@@ -847,6 +851,19 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         configureAudioSession()
         refreshDownloadsList()
         loadPersistedSnapshotsAsync()
+        pruneInteractionStates()
+        for name in [
+            UIApplication.willResignActiveNotification,
+            UIApplication.didEnterBackgroundNotification,
+            UIApplication.willTerminateNotification,
+        ] {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleAppLifecycleFlush(_:)),
+                name: name,
+                object: nil
+            )
+        }
         compileTrackerBlockerRules()
         WireGuardTunnelManager.shared.onTunnelStateChanged = { [weak self] _ in
             Task { @MainActor in
@@ -1264,20 +1281,24 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             tabSnapshots.removeValue(forKey: tid)
         }
         for tab in tabs {
-            if let prevURL = previousURLs[tab.id], prevURL != tab.url, let wv = webViews[tab.id] {
-                if tab.url == "about:blank" {
-                    loadedTabIDs.remove(tab.id)
-                    wv.loadHTMLString("", baseURL: nil)
-                } else if let url = URL(string: tab.url) {
-                    if tab.id == activeID {
-                        loadedTabIDs.insert(tab.id)
-                        wv.load(URLRequest(url: url))
-                    } else {
+            if let prevURL = previousURLs[tab.id], prevURL != tab.url {
+                deleteInteractionState(for: tab.id)
+                if let wv = webViews[tab.id] {
+                    if tab.url == "about:blank" {
                         loadedTabIDs.remove(tab.id)
+                        wv.loadHTMLString("", baseURL: nil)
+                    } else if let url = URL(string: tab.url) {
+                        if tab.id == activeID {
+                            loadedTabIDs.insert(tab.id)
+                            wv.load(URLRequest(url: url))
+                        } else {
+                            loadedTabIDs.remove(tab.id)
+                        }
                     }
                 }
             }
         }
+        pruneInteractionStates()
         if let active = activeTab, active.url != "about:blank", !loadedTabIDs.contains(active.id) {
             _ = webView(for: active.id, loadIfNeeded: true)
         }
@@ -1295,6 +1316,153 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         savePreferences()
         applyUserScriptsToAllWebViews()
         status = "모든 설정을 기본값으로 초기화했습니다."
+    }
+
+    private static var interactionStatesDirectoryURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("TabInteractionStates", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private static func interactionStateFileURL(for id: UUID) -> URL {
+        interactionStatesDirectoryURL.appendingPathComponent("\(id.uuidString).state")
+    }
+
+    func saveInteractionState(for id: UUID, webView: WKWebView? = nil) {
+        guard let tab = tabs.first(where: { $0.id == id }) else { return }
+        if tab.isPrivate {
+            deleteInteractionState(for: id)
+            return
+        }
+        guard loadedTabIDs.contains(id), let wv = webView ?? webViews[id] else { return }
+        guard wv.backForwardList.currentItem != nil else { return }
+        let currentURL = wv.url?.absoluteString ?? tab.url
+        if currentURL.isEmpty || currentURL == "about:blank" {
+            deleteInteractionState(for: id)
+            return
+        }
+        guard let raw = wv.interactionState as? Data,
+              !raw.isEmpty,
+              raw.count <= Self.maxInteractionStateBytes else { return }
+        let urlData = Data(currentURL.utf8)
+        guard urlData.count > 0, urlData.count <= 16_384 else { return }
+        var lengthBE = UInt32(urlData.count).bigEndian
+        var payload = Data(Self.interactionStateMagic)
+        withUnsafeBytes(of: &lengthBE) { payload.append(contentsOf: $0) }
+        payload.append(urlData)
+        payload.append(raw)
+        let fileURL = Self.interactionStateFileURL(for: id)
+        interactionStateQueue.async {
+            try? payload.write(to: fileURL, options: .atomic)
+        }
+    }
+
+    func saveAllInteractionStates(synchronous: Bool = false) {
+        var urlDrifted = false
+        for i in tabs.indices {
+            let tab = tabs[i]
+            guard !tab.isPrivate, loadedTabIDs.contains(tab.id), let wv = webViews[tab.id] else { continue }
+            if let liveURL = wv.url?.absoluteString, !liveURL.isEmpty, liveURL != "about:blank", tab.url != liveURL {
+                tabs[i].url = liveURL
+                urlDrifted = true
+            }
+            saveInteractionState(for: tab.id, webView: wv)
+        }
+        if urlDrifted {
+            persist()
+        }
+        if synchronous {
+            interactionStateQueue.sync {}
+        }
+    }
+
+    private func loadInteractionState(for id: UUID, expectedURL: String) -> Data? {
+        guard !expectedURL.isEmpty, expectedURL != "about:blank" else { return nil }
+        let fileURL = Self.interactionStateFileURL(for: id)
+        let data: Data? = interactionStateQueue.sync {
+            try? Data(contentsOf: fileURL)
+        }
+        guard let data, data.count > 8 else { return nil }
+        guard Array(data[0..<4]) == Self.interactionStateMagic else {
+            deleteInteractionState(for: id)
+            return nil
+        }
+        let urlLen = (Int(data[4]) << 24) | (Int(data[5]) << 16) | (Int(data[6]) << 8) | Int(data[7])
+        guard urlLen > 0, 8 + urlLen < data.count else {
+            deleteInteractionState(for: id)
+            return nil
+        }
+        let savedURL = String(data: data[8..<(8 + urlLen)], encoding: .utf8)
+        guard savedURL == expectedURL else {
+            deleteInteractionState(for: id)
+            return nil
+        }
+        return Data(data[(8 + urlLen)...])
+    }
+
+    private func deleteInteractionState(for id: UUID) {
+        let fileURL = Self.interactionStateFileURL(for: id)
+        interactionStateQueue.async {
+            try? FileManager.default.removeItem(at: fileURL)
+        }
+    }
+
+    private func pruneInteractionStates() {
+        let validNames = Set(
+            tabs.filter { !$0.isPrivate }.map { "\($0.id.uuidString).state" }
+            + closedTabs.filter { !$0.isPrivate }.map { "\($0.id.uuidString).state" }
+        )
+        let dir = Self.interactionStatesDirectoryURL
+        interactionStateQueue.async {
+            guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
+            for f in files where !validNames.contains(f.lastPathComponent) {
+                try? FileManager.default.removeItem(at: f)
+            }
+        }
+    }
+
+    private func loadOrRestoreTab(_ tab: BrowserTab, into view: WKWebView) {
+        loadedTabIDs.insert(tab.id)
+        if !tab.isPrivate, let stateData = loadInteractionState(for: tab.id, expectedURL: tab.url) {
+            view.interactionState = stateData
+            if view.backForwardList.currentItem != nil {
+                DispatchQueue.main.async { [weak self] in
+                    self?.objectWillChange.send()
+                }
+                return
+            }
+        }
+        if tab.url != "about:blank", let url = URL(string: tab.url) {
+            view.load(URLRequest(url: url))
+        }
+    }
+
+    @objc private func handleAppLifecycleFlush(_ note: Notification) {
+        let syncFlush = note.name == UIApplication.didEnterBackgroundNotification ||
+            note.name == UIApplication.willTerminateNotification
+        saveAllInteractionStates(synchronous: syncFlush)
+    }
+
+    private func attachAddressDismissTap(to view: WKWebView) {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleWebViewTapToDismissAddress(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesBegan = false
+        tap.delaysTouchesEnded = false
+        tap.delegate = self
+        view.addGestureRecognizer(tap)
+    }
+
+    @objc private func handleWebViewTapToDismissAddress(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended, isAddressFocused else { return }
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    nonisolated func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
     }
 
     private var snapshotsDirectory: URL {
@@ -1485,9 +1653,10 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     func webView(for id: UUID, loadIfNeeded: Bool = true) -> WKWebView {
         if let existing = webViews[id] {
             if loadIfNeeded && !loadedTabIDs.contains(id) {
-                loadedTabIDs.insert(id)
-                if let tab = tabs.first(where: { $0.id == id }), tab.url != "about:blank", let url = URL(string: tab.url) {
-                    existing.load(URLRequest(url: url))
+                if let tab = tabs.first(where: { $0.id == id }) {
+                    loadOrRestoreTab(tab, into: existing)
+                } else {
+                    loadedTabIDs.insert(id)
                 }
             }
             return existing
@@ -1517,6 +1686,7 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         view.navigationDelegate = self
         view.uiDelegate = self
         view.scrollView.delegate = self
+        attachAddressDismissTap(to: view)
         view.scrollView.showsVerticalScrollIndicator = false
         view.scrollView.contentInsetAdjustmentBehavior = .always
         view.scrollView.bounces = true
@@ -1542,9 +1712,8 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         }
         webViews[id] = view
 
-        if (loadIfNeeded || id == activeID), let tab, tab.url != "about:blank", let url = URL(string: tab.url) {
-            loadedTabIDs.insert(id)
-            view.load(URLRequest(url: url))
+        if (loadIfNeeded || id == activeID), let tab {
+            loadOrRestoreTab(tab, into: view)
         }
         return view
     }
@@ -1839,7 +2008,7 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             isScrollable = false
         }
 
-        guard preferences.hideToolbarOnScroll else {
+        guard preferences.hideToolbarOnScroll, !isAddressFocused else {
             if isChromeCollapsed || chromeSpringPos > 0.002 || chromeSpringTarget > 0.002 {
                 setChromeCollapsed(false, animated: true)
             }
@@ -2408,6 +2577,9 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
 
     func select(_ id: UUID) {
         guard let tab = tabs.first(where: { $0.id == id }) else { return }
+        if activeID != id {
+            saveInteractionState(for: activeID)
+        }
         activeID = id
         setChromeCollapsed(false, animated: false)
         failedLoadURL = nil
@@ -2435,8 +2607,14 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         let wasActive = (activeID == id)
         let closingVisibleIdx = visibleTabs.firstIndex(where: { $0.id == id })
         if let closingTab, !closingTab.isPrivate, closingTab.url != "about:blank" {
+            saveInteractionState(for: id)
             closedTabs.insert(closingTab, at: 0)
-            if closedTabs.count > 25 { closedTabs.removeLast() }
+            if closedTabs.count > 25 {
+                let dropped = closedTabs.removeLast()
+                deleteInteractionState(for: dropped.id)
+            }
+        } else {
+            deleteInteractionState(for: id)
         }
         if let wv = webViews.removeValue(forKey: id) {
             wv.stopLoading()
@@ -2473,6 +2651,7 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         for id in toClose {
             webViews.removeValue(forKey: id)?.stopLoading()
             loadedTabIDs.remove(id)
+            deleteInteractionState(for: id)
             tabs.removeAll { $0.id == id }
         }
         activeID = keepID
@@ -3135,6 +3314,7 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard let id = id(for: webView) else { return }
         committedTabIDs.insert(id)
+        saveInteractionState(for: id, webView: webView)
         if id == activeID {
             estimatedProgress = max(0.45, webView.estimatedProgress)
             failedLoadURL = nil
@@ -3169,6 +3349,7 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             tab.title = title
         }
         if let tab = tabs.first(where: { $0.id == id }), !tab.isPrivate && url != "about:blank" {
+            saveInteractionState(for: id, webView: webView)
             recordVisitSuggestion(profileID: tab.profileID, url: url, title: title)
             history.removeAll { $0.url == url }
             history.insert(HistoryEntry(title: title, url: url), at: 0)
@@ -3255,6 +3436,7 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         childView.navigationDelegate = self
         childView.uiDelegate = self
         childView.scrollView.delegate = self
+        attachAddressDismissTap(to: childView)
         childView.scrollView.showsVerticalScrollIndicator = false
         childView.scrollView.contentInsetAdjustmentBehavior = .always
         childView.scrollView.bounces = true
